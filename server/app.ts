@@ -1,0 +1,788 @@
+import { files, findTemplate, plain } from '../shared/ib.ts'
+import { checkDoc } from '../shared/check.ts'
+import { findMore } from '../shared/college.ts'
+import { lookup } from './lookup.ts'
+import { fromDocx, googleDoc, type Imported } from './docx.ts'
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { WebSocketServer, type WebSocket } from 'ws'
+import { WebsocketProvider } from 'y-websocket'
+import * as awarenessProtocol from 'y-protocols/awareness'
+import * as syncProtocol from 'y-protocols/sync'
+import * as decoding from 'lib0/decoding'
+import * as encoding from 'lib0/encoding'
+import { Builder, type BuildInfo } from './compile.ts'
+import { findTool, projectsDir, toolEnv, type Config } from './config.ts'
+import { buildIndex, findRoot, packageCommands, type DocIndex, includes } from './intel.ts'
+import { Mirror, type MirrorState } from './mirror.ts'
+import { Overleaf } from './overleaf.ts'
+import { isRc, Project, type Doc } from './project.ts'
+import { interpreters, PythonRunner } from './python.ts'
+import { Store, type Principal, type ProjectMeta, type Role } from './store.ts'
+import { forward, inverse } from './synctex.ts'
+import { cleanRel, debounce, exists, HttpError, newId, run, sha } from './util.ts'
+import { zip } from './zip.ts'
+
+interface Client { ws: WebSocket; who: Principal; role: Role; root?: string }
+
+const STARTER = String.raw`\documentclass[a4paper, 11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+\title{Untitled}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+Start writing here. The page on the right follows as you type.
+
+\begin{equation}
+  E = mc^2
+  \label{eq:energy}
+\end{equation}
+
+\end{document}
+`
+
+/** Everything running for one open project. */
+class Live {
+  builders = new Map<string, Builder>()
+  clients = new Set<Client>()
+  python: PythonRunner
+  overleaf: Overleaf
+  mirror?: Mirror
+  mirrorState?: { state: MirrorState; note?: string }
+  private overleafTimer?: NodeJS.Timeout
+  overleafState: { busy: boolean; error?: string; conflicts?: string[] } = { busy: false }
+  private indexCache = new Map<string, Promise<DocIndex>>()
+
+  constructor(public project: Project, private app: App) {
+    this.python = new PythonRunner(project, (e) => this.send(e, (c) => c.role === 'owner' || c.who.kind === 'local'))
+    this.overleaf = new Overleaf(project)
+    const touched = debounce(() => { this.indexCache.clear(); this.send({ type: 'index' }) }, 250, 1200)
+    project.on('edit', touched)
+    project.on('saved', (rel: string) => { this.build(rel); void project.snapshot(rel).catch(() => {}) })
+    project.on('external', (names: string[]) => { names.forEach((n) => this.build(n)); touched(); this.send({ type: 'files', names }) })
+    project.on('tree', () => this.send({ type: 'tree' }))
+    project.on('closed', (d: Doc) => this.app.closeDoc(d))
+    project.on('opened', (d: Doc) => d.y.on('update', (_u, origin) => { if (origin instanceof WebsocketProvider) project.markGuestEdit(d.path) }))
+    if (project.meta.remote) this.startMirror()
+    this.overleafAuto()
+  }
+  startMirror() {
+    this.mirror?.stop()
+    this.mirror = new Mirror(this.project, this.project.meta.remote!, (state, note) => { this.mirrorState = { state, note }; this.send({ type: 'mirror', state, note }) })
+    this.mirror.start()
+  }
+  overleafAuto() {
+    clearInterval(this.overleafTimer)
+    if (this.project.meta.overleaf?.auto) this.overleafTimer = setInterval(() => {
+      if (this.clients.size && !this.overleafState.conflicts) void this.syncOverleaf().catch(() => {})
+    }, 60_000)
+  }
+  async syncOverleaf(prefer?: 'mine' | 'theirs') {
+    this.overleafState = { busy: true }
+    this.send({ type: 'overleaf', ...this.overleafState })
+    try {
+      const r = await this.overleaf.sync(prefer)
+      this.overleafState = { busy: false, conflicts: r.conflicts.length ? r.conflicts : undefined }
+      this.app.store.save()
+      return r
+    } catch (e) {
+      this.overleafState = { busy: false, error: (e as Error).message }
+      throw e
+    } finally { this.send({ type: 'overleaf', ...this.overleafState, lastSync: this.project.meta.overleaf?.lastSync }) }
+  }
+  private build(rel: string) { for (const b of this.builders.values()) if (this.watched(b.root) && b.affects(rel)) b.trigger(rel) }
+  private watched(root: string) { return [...this.clients].some((c) => c.root === root) }
+
+  builder(root: string): Builder {
+    root = cleanRel(root)
+    let b = this.builders.get(root)
+    if (!b) {
+      if (!/\.tex$/i.test(root) || !this.project.tree.some((f) => f.path === root)) throw new HttpError(404, 'That document isn’t in this project.')
+      b = new Builder(this.project, root, this.app.config.cacheDir, () => this.app.safety(this.project),
+        (info) => { this.send({ type: 'build', info, pub: b!.publishedId }); this.indexCache.delete(root); if (info.ok) void this.copyPdf(b!, info) },
+        (id) => this.send({ type: 'building', root, id }))
+      this.builders.set(root, b)
+      if (this.builders.size > 6) for (const [r, old] of this.builders) if (r !== root && !this.watched(r)) { old.stop(); this.builders.delete(r); break }
+    }
+    return b
+  }
+  /** Leave an up-to-date PDF beside the .tex, as VS Code does, once a build has settled without errors. */
+  private async copyPdf(b: Builder, info: BuildInfo) {
+    if (info.kind !== 'full' || this.app.config.mode !== 'desktop' || this.app.store.data.settings.savePdf === false) return
+    const pdf = b.pdfPath()
+    if (pdf) await fsp.copyFile(pdf, path.join(this.project.dir, b.root.replace(/\.tex$/i, '.pdf'))).catch(() => {})
+  }
+  index(root: string): Promise<DocIndex> {
+    let p = this.indexCache.get(root)
+    if (!p) {
+      p = buildIndex(this.project, root, this.builders.get(root)?.auxText ?? '', this.builders.get(root)?.used())
+      p.catch(() => this.indexCache.delete(root))
+      this.indexCache.set(root, p)
+    }
+    return p
+  }
+  send(e: Record<string, unknown>, only?: (c: Client) => boolean) {
+    const s = JSON.stringify(e)
+    for (const c of this.clients) if (c.ws.readyState === 1 && (!only || only(c))) c.ws.send(s)
+  }
+  people() {
+    const m = new Map<string, { id: string; name: string; role: Role }>()
+    for (const c of this.clients) m.set(c.who.id, { id: c.who.id, name: c.who.name, role: c.role })
+    return [...m.values()]
+  }
+  async stop() {
+    clearInterval(this.overleafTimer)
+    this.mirror?.stop()
+    this.python.stop()
+    this.builders.forEach((b) => b.stop())
+    await this.project.stop()
+  }
+}
+
+type Handler = (c: Ctx) => unknown
+interface Ctx {
+  req: http.IncomingMessage; res: http.ServerResponse; url: URL; who?: Principal; params: string[]
+  json: () => Promise<Record<string, unknown>>; body: (limit?: number) => Promise<Buffer>; origin: string
+}
+
+export class App {
+  store: Store
+  live = new Map<string, Promise<Live>>()
+  private routes: { method: string; re: RegExp; fn: Handler }[] = []
+  private wss = new WebSocketServer({ noServer: true, maxPayload: 16e6 })
+  private lan?: http.Server
+  private docConns = new Map<Doc, Map<WebSocket, Set<number>>>()
+  private tries = new Map<string, { n: number; at: number }>()
+  private imports = new Map<string, { who: string; at: number; doc: Imported }>()
+  localToken = ''
+  server: http.Server
+
+  constructor(public config: Config) {
+    fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o711 })
+    fs.mkdirSync(config.cacheDir, { recursive: true })
+    this.store = new Store(config.dataDir)
+    if (config.mode === 'desktop') {
+      for (const [k, s] of Object.entries(this.store.data.sessions)) if (s.local) delete this.store.data.sessions[k]
+      this.localToken = this.store.createSession({ local: true })
+    }
+    this.server = http.createServer((q, s) => void this.handle(q, s))
+    this.server.on('upgrade', (q, sock, head) => void this.upgrade(q, sock as never, head))
+    this.setup()
+  }
+
+  safety(p: Project) {
+    const hosted = this.config.mode === 'hosted'
+    const shared = hosted || !!p.meta.remote || this.store.data.invites.some((i) => i.projectId === p.meta.id)
+    let uid: number | undefined
+    if (hosted && process.platform === 'linux' && process.getuid?.() === 0) uid = 20000 + (parseInt(sha(p.meta.id).slice(0, 7), 16) % 1_000_000)
+    return { sandbox: shared, trustRc: !hosted && !p.meta.remote, uid }
+  }
+
+  async open(id: string): Promise<Live> {
+    let l = this.live.get(id)
+    if (!l) {
+      const meta = this.store.data.projects[id]
+      if (!meta) throw new HttpError(404, 'That project isn’t here.')
+      l = (async () => {
+        if (!(await exists(meta.dir))) throw new HttpError(404, `The folder ${meta.dir} is missing. It may have been moved or renamed.`)
+        const p = new Project(meta, this.config)
+        const { uid } = this.safety(p)
+        if (uid) { await fsp.chown(p.dir, 0, uid); await fsp.chmod(p.dir, 0o750) } // only this project's TeX user may look inside
+        await p.start()
+        return new Live(p, this)
+      })()
+      this.live.set(id, l)
+      l.catch(() => this.live.delete(id))
+    }
+    return l
+  }
+  addProject(dir: string, name: string, extra: Partial<ProjectMeta> = {}): ProjectMeta {
+    const real = fs.realpathSync(dir)
+    const have = Object.values(this.store.data.projects).find((p) => p.dir === real)
+    if (have) { have.openedAt = Date.now(); this.store.save(); return have }
+    const meta: ProjectMeta = { id: newId(), name, dir: real, members: {}, openedAt: Date.now(), ...extra }
+    this.store.data.projects[meta.id] = meta
+    this.store.save()
+    return meta
+  }
+
+  // ---------- requests ----------
+  private on(method: string, route: string, fn: Handler) {
+    this.routes.push({ method, re: new RegExp(`^${route.replace(/:\w+/g, '([\\w-]+)')}$`), fn })
+  }
+  private cookieName(req: http.IncomingMessage) { return `photon_${(req.headers.host ?? '').split(':')[1] ?? '0'}` }
+  private who(req: http.IncomingMessage): Principal | undefined {
+    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1]
+    const cookie = (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith(this.cookieName(req) + '='))?.split('=')[1]
+    const p = this.store.principal(bearer ?? cookie)
+    if (p?.kind === 'local' && !/^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress ?? '')) return
+    return p
+  }
+  private setCookie(c: Ctx, token: string) {
+    const secure = c.origin.startsWith('https:') ? '; Secure' : ''
+    c.res.setHeader('Set-Cookie', `${this.cookieName(c.req)}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${token ? 7776000 : 0}${secure}`)
+  }
+  private limit(req: http.IncomingMessage) {
+    const ip = (this.config.trustProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)?.trim()) || req.socket.remoteAddress || ''
+    const t = this.tries.get(ip)
+    if (!t || Date.now() - t.at > 60_000) { this.tries.set(ip, { n: 1, at: Date.now() }); if (this.tries.size > 5000) this.tries.clear(); return }
+    if (++t.n > 12) throw new HttpError(429, 'Too many tries. Wait a minute and try again.')
+  }
+  private sameOrigin(req: http.IncomingMessage) {
+    const o = req.headers.origin
+    if (!o) return true
+    try { return new URL(o).host === req.headers.host } catch { return false }
+  }
+
+  async handle(req: http.IncomingMessage, res: http.ServerResponse) {
+    const proto = (this.config.trustProxy && req.headers['x-forwarded-proto']) || 'http'
+    const origin = this.config.publicUrl ?? `${proto}://${req.headers.host}`
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('X-Frame-Options', 'DENY')
+    try {
+      const url = new URL(req.url ?? '/', 'http://x')
+      const body = async (limit = 2e6) => {
+        const parts: Buffer[] = []
+        let n = 0
+        for await (const c of req) { n += (c as Buffer).length; if (n > limit) throw new HttpError(413, 'That file is too large.'); parts.push(c as Buffer) }
+        return Buffer.concat(parts)
+      }
+      const json = async () => {
+        if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Expected JSON.')
+        try { const v = JSON.parse((await body()).toString() || '{}'); if (v && typeof v === 'object') return v } catch (e) { if (e instanceof HttpError) throw e }
+        throw new HttpError(400, 'That request could not be read.')
+      }
+      const ctx: Ctx = { req, res, url, who: this.who(req), params: [], json, body, origin }
+      if (!url.pathname.startsWith('/api/')) return await this.statics(ctx)
+      if (req.method !== 'GET' && !this.sameOrigin(req)) throw new HttpError(403, 'Blocked: that request came from another site.')
+      const at = decodeURIComponent(url.pathname)
+      for (const r of this.routes) {
+        const m = r.method === req.method && r.re.exec(at)
+        if (!m) continue
+        ctx.params = m.slice(1)
+        const out = await r.fn(ctx)
+        if (!res.headersSent && !res.writableEnded) {
+          res.setHeader('Content-Type', 'application/json')
+          res.setHeader('Cache-Control', 'no-store')
+          res.end(JSON.stringify(out ?? { ok: true }))
+        }
+        return
+      }
+      throw new HttpError(404, 'Not found.')
+    } catch (e) {
+      const err = e instanceof HttpError ? e : undefined
+      if (!err) console.error(req.method, req.url?.split('?')[0], e)
+      if (res.headersSent) return void res.end()
+      res.statusCode = err?.status ?? 500
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ error: err?.message ?? 'Something went wrong inside Photon.', ...err?.extra }))
+    }
+  }
+
+  private async statics(c: Ctx) {
+    const t = c.url.searchParams.get('t')
+    if (t && this.store.principal(t)?.kind === 'local') {
+      this.setCookie(c, t)
+      c.res.statusCode = 302
+      c.res.setHeader('Location', c.url.searchParams.get('p') ? `/#/p/${encodeURIComponent(c.url.searchParams.get('p')!)}` : '/')
+      return void c.res.end()
+    }
+    const rel = path.posix.normalize(decodeURIComponent(c.url.pathname)).replace(/^\/+/, '')
+    let file = path.join(this.config.webDir, rel)
+    if (!file.startsWith(this.config.webDir) || !rel || !(await fsp.stat(file).then((s) => s.isFile(), () => false))) {
+      if (path.extname(rel)) throw new HttpError(404, 'Not found.')
+      file = path.join(this.config.webDir, 'index.html')
+    }
+    const type: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.wasm': 'application/wasm', '.json': 'application/json' }
+    c.res.setHeader('Content-Type', type[path.extname(file)] ?? 'application/octet-stream')
+    c.res.setHeader('Cache-Control', rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+    c.res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+    c.res.end(await fsp.readFile(file))
+  }
+
+  /** Look up a project and check what this person may do in it. */
+  private async access(c: Ctx, need: Role = 'view'): Promise<{ live: Live; role: Role }> {
+    if (!c.who) throw new HttpError(401, 'Sign in first.')
+    const meta = this.store.data.projects[c.params[0]]
+    const role = meta && this.store.role(c.who, meta)
+    if (!role) throw new HttpError(404, 'That project isn’t here, or you don’t have access to it.')
+    const rank = { view: 0, edit: 1, owner: 2 }
+    if (rank[role] < rank[need]) throw new HttpError(403, need === 'owner' ? 'Only the owner can do that.' : 'You can view this project but not change it.')
+    return { live: await this.open(meta.id), role }
+  }
+  private local(c: Ctx) { if (c.who?.kind !== 'local') throw new HttpError(403, 'That only works in the app on your own computer.') }
+  /** latexmkrc files are programs that run during a build, so only the owner may touch them. */
+  private guardRc(c: Ctx, role: Role, ...rels: unknown[]) {
+    if (role === 'owner' || (c.who?.kind === 'local')) return
+    for (const r of rels) if (cleanRel(r).split('/').some((s) => s.startsWith('.')) || isRc(cleanRel(r))) throw new HttpError(403, 'Only the owner can change build settings files.')
+  }
+
+  private setup() {
+    const A = this.on.bind(this)
+    const s = this.store
+
+    A('GET', '/api/me', (c) => ({
+      mode: this.config.mode,
+      who: c.who && { id: c.who.id, name: c.who.name, kind: c.who.kind, admin: c.who.admin },
+      firstRun: this.config.mode === 'hosted' && !s.data.users.length,
+      settings: c.who?.kind === 'local' ? s.data.settings : undefined,
+      home: c.who?.kind === 'local' ? os.homedir() : undefined,
+      tex: !!findTool('pdflatex'),
+    }))
+    A('PUT', '/api/settings', async (c) => { this.local(c); Object.assign(s.data.settings, await c.json()); s.save() })
+    A('POST', '/api/signup', async (c) => {
+      if (this.config.mode !== 'hosted') throw new HttpError(404, 'Not found.')
+      this.limit(c.req)
+      const b = await c.json()
+      this.setCookie(c, s.createSession({ userId: s.signup(b.name as string, b.password as string, b.code as string).id }))
+    })
+    A('POST', '/api/login', async (c) => { this.limit(c.req); const b = await c.json(); this.setCookie(c, s.createSession({ userId: s.login(b.name as string, b.password as string).id })) })
+    A('POST', '/api/logout', (c) => { const t = (c.req.headers.cookie ?? '').split(/;\s*/).find((x) => x.startsWith(this.cookieName(c.req) + '='))?.split('=')[1]; if (t) s.endSession(t); this.setCookie(c, '') })
+    A('POST', '/api/codes', (c) => { if (!c.who?.admin || this.config.mode !== 'hosted') throw new HttpError(403, 'Only the server owner can invite people.'); return { code: s.newCode() } })
+
+    // ----- projects -----
+    A('GET', '/api/projects', (c) => {
+      if (!c.who) throw new HttpError(401, 'Sign in first.')
+      return Object.values(s.data.projects).filter((p) => s.role(c.who!, p)).sort((a, b) => b.openedAt - a.openedAt)
+        .map((p) => ({ id: p.id, name: p.name, role: s.role(c.who!, p), openedAt: p.openedAt, dir: c.who!.kind === 'local' ? p.dir : undefined, remote: p.remote?.url, overleaf: !!p.overleaf, missing: !fs.existsSync(p.dir) }))
+    })
+    // A Word file, or a link to a Google Doc, turned into LaTeX and kept for a while until a project is made from it.
+    A('POST', '/api/import', async (c) => {
+      if (!c.who || c.who.kind === 'guest') throw new HttpError(403, 'Sign in to bring in a document.')
+      const link = c.url.searchParams.has('link')
+      const doc = await fromDocx(link ? await googleDoc(String((await c.json()).link ?? '')) : await c.body(100e6)).catch((e) => { throw e instanceof HttpError ? e : new HttpError(400, 'That document couldn’t be read. In Google Docs, use File, Download, Microsoft Word (.docx), and try that file.') })
+      for (const [k, v] of this.imports) if (v.who === c.who.id || Date.now() - v.at > 1800e3) this.imports.delete(k)
+      const id = newId()
+      this.imports.set(id, { who: c.who.id, at: Date.now(), doc })
+      return { id, title: doc.title.replace(/\\[a-zA-Z]+\s*|[{}$]/g, '').slice(0, 200), count: doc.count, notes: doc.notes }
+    })
+    A('POST', '/api/projects', async (c) => {
+      const b = await c.json()
+      if (c.who?.kind === 'local' && b.dir) { // open a folder that's already there
+        const dir = path.resolve(String(b.dir).replace(/^~(?=\/|$)/, os.homedir()))
+        const st = await fsp.stat(dir).catch(() => undefined)
+        if (!st?.isDirectory()) throw new HttpError(404, 'There’s no folder at that path.')
+        if (dir === os.homedir() || dir === '/' || dir === '/Users') throw new HttpError(400, 'Pick the folder that holds your document, not your whole home folder.')
+        return this.addProject(dir, path.basename(dir))
+      }
+      if (!c.who || c.who.kind === 'guest') throw new HttpError(403, 'Sign in to create a project.')
+      const name = String(b.name ?? '').trim()
+      if (!name || name.length > 80 || /[/\\:\0]/.test(name) || name.startsWith('.')) throw new HttpError(400, 'Pick a name without slashes or colons.')
+      const dir = c.who.kind === 'local' ? path.join(projectsDir(), name) : path.join(this.config.dataDir, 'files', newId())
+      if (await exists(dir)) throw new HttpError(409, 'There’s already a project with that name.')
+      const from = b.import ? this.imports.get(String(b.import)) : undefined
+      if (b.import && (!from || from.who !== c.who.id)) throw new HttpError(410, 'That import has expired. Bring the document in again.')
+      const t = b.template ? findTemplate(String(b.template)) : undefined, more = b.template ? findMore(String(b.template)) : undefined
+      if (b.template && !t && !more) throw new HttpError(400, 'That template doesn’t exist.')
+      await fsp.mkdir(dir, { recursive: true })
+      if (more) for (const [f, text] of Object.entries(more.make(name))) await fsp.writeFile(path.join(dir, f), text)
+      else if (t || from) {
+        const made: Record<string, string | Buffer> = { ...(t ? files(t, name, b.look === 'adish' ? 'adish' : 'ib', from?.doc) : plain(name, from!.doc)), ...from?.doc.files }
+        for (const [f, data] of Object.entries(made)) { await fsp.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fsp.writeFile(path.join(dir, f), data) }
+        if (b.import) this.imports.delete(String(b.import))
+      }
+      else if (b.empty !== true) await fsp.writeFile(path.join(dir, 'main.tex'), STARTER.replace('{Untitled}', `{${name.replace(/([&%$#_{}])/g, '\\$1')}}`))
+      return this.addProject(dir, name, c.who.kind === 'local' ? {} : { ownerId: c.who.id })
+    })
+    A('POST', '/api/p/:id/forget', async (c) => { // takes it off the list. The files stay where they are.
+      await this.access(c, c.who?.kind === 'local' ? 'view' : 'owner').catch((e) => { if (e.status !== 404 || c.who?.kind !== 'local') throw e })
+      const l = await this.live.get(c.params[0])?.catch(() => undefined)
+      await l?.stop(); this.live.delete(c.params[0])
+      s.revoke(c.params[0]); delete s.data.projects[c.params[0]]; s.save()
+    })
+    A('GET', '/api/p/:id', async (c) => {
+      const { live, role } = await this.access(c)
+      const m = live.project.meta, mine = c.who!.kind === 'local' || role === 'owner'
+      m.openedAt = Date.now(); s.save()
+      return {
+        id: m.id, name: m.name, role, tree: live.project.tree, truncated: live.project.truncated, people: live.people(), root: m.root,
+        dictionary: [...new Set([...(m.dictionary ?? []), ...(await this.vscodeWords(live.project))])],
+        dir: c.who!.kind === 'local' ? m.dir : undefined,
+        python: this.config.mode === 'desktop' && c.who!.kind === 'local' ? interpreters(live.project) : undefined,
+        remote: m.remote && mine ? { url: m.remote.url, ...live.mirrorState } : undefined,
+        overleaf: m.overleaf && mine ? { ...m.overleaf, ...live.overleafState } : undefined,
+      }
+    })
+    A('GET', '/api/p/:id/tree', async (c) => { const { live } = await this.access(c); return { tree: live.project.tree, truncated: live.project.truncated } })
+    A('GET', '/api/p/:id/manifest', async (c) => {
+      const { project } = (await this.access(c)).live
+      await project.flush(); await project.scan()
+      return Promise.all(project.tree.filter((f) => !isRc(f.path)).map(async (f) => (await project.isText(f)) ? { path: f.path, docId: project.docId(f.path) }
+        : { path: f.path, sha: sha(await fsp.readFile(path.join(project.dir, f.path))) }))
+    })
+    A('GET', '/api/p/:id/doc', async (c) => { const { live, role } = await this.access(c); const d = await live.project.openPath(c.url.searchParams.get('path')!); return { docId: d.id, path: d.path, readOnly: role === 'view' } })
+    A('POST', '/api/p/:id/create', async (c) => { const { live, role } = await this.access(c, 'edit'); const b = await c.json(); this.guardRc(c, role, b.path); await live.project.create(b.path as string, b.dir === true) })
+    A('POST', '/api/p/:id/rename', async (c) => {
+      const { live, role } = await this.access(c, 'edit'); const b = await c.json()
+      this.guardRc(c, role, b.from, b.to)
+      if (live.mirror?.state === 'live') await live.mirror.rename(cleanRel(b.from), cleanRel(b.to))
+      await live.project.rename(b.from as string, b.to as string)
+      if (c.who!.kind !== 'local') live.project.markGuestEdit(cleanRel(b.to))
+      live.send({ type: 'renamed', from: b.from, to: b.to })
+    })
+    A('POST', '/api/p/:id/delete', async (c) => { const { live, role } = await this.access(c, 'edit'); const b = await c.json(); this.guardRc(c, role, b.path); await live.project.remove(b.path as string) })
+    A('PUT', '/api/p/:id/upload', async (c) => {
+      const { live, role } = await this.access(c, 'edit'); const rel = c.url.searchParams.get('path')!
+      this.guardRc(c, role, rel)
+      await live.project.upload(rel, await c.body(100e6))
+      if (c.who!.kind !== 'local') live.project.markGuestEdit(cleanRel(rel))
+    })
+    A('GET', '/api/p/:id/raw', async (c) => {
+      const { live } = await this.access(c)
+      const rel = cleanRel(c.url.searchParams.get('path'))
+      if (live.project.hidden(rel)) throw new HttpError(404, 'Not found.')
+      const data = await fsp.readFile(live.project.abs(rel)).catch(() => { throw new HttpError(404, 'That file no longer exists.') })
+      const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf' }
+      const type = types[path.extname(rel).slice(1).toLowerCase()]
+      c.res.setHeader('Content-Type', type ?? 'application/octet-stream')
+      c.res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+      if (!type || c.url.searchParams.has('download')) c.res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(rel))}`)
+      c.res.end(data)
+    })
+    A('GET', '/api/p/:id/zip', async (c) => {
+      const { project } = (await this.access(c)).live
+      await project.flush()
+      const files = project.tree.filter((f) => !isRc(f.path))
+      if (files.reduce((n, f) => n + f.size, 0) > 400e6) throw new HttpError(413, 'This project is too large to download in one go.')
+      const data = zip(await Promise.all(files.map(async (f) => ({ path: f.path, data: await fsp.readFile(path.join(project.dir, f.path)), mtime: f.mtime }))))
+      c.res.setHeader('Content-Type', 'application/zip')
+      c.res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(project.meta.name)}.zip`)
+      c.res.end(data)
+    })
+    A('GET', '/api/p/:id/search', async (c) => {
+      const { project } = (await this.access(c)).live
+      const q = c.url.searchParams.get('q') ?? '', cs = c.url.searchParams.has('case')
+      if (q.length < 2) return []
+      const out: { path: string; line: number; col: number; text: string }[] = []
+      const needle = cs ? q : q.toLowerCase()
+      for (const f of project.tree) {
+        if (!f.text || f.size > 2e6) continue
+        const text = await project.read(f.path)
+        if (!text || !(cs ? text : text.toLowerCase()).includes(needle)) continue
+        const lines = text.split('\n')
+        for (let i = 0; i < lines.length; i++) {
+          const at = (cs ? lines[i] : lines[i].toLowerCase()).indexOf(needle)
+          if (at >= 0) out.push({ path: f.path, line: i + 1, col: at + 1, text: lines[i].slice(Math.max(0, at - 40), at + 120) })
+          if (out.length >= 500) return out
+        }
+      }
+      return out
+    })
+    A('GET', '/api/p/:id/history', async (c) => { const { live } = await this.access(c); const p = c.url.searchParams.get('path')!, at = c.url.searchParams.get('at'); return at ? { text: await live.project.historyText(p, +at) } : live.project.history(p) })
+    A('POST', '/api/p/:id/dictionary', async (c) => { const { live } = await this.access(c, 'edit'); const w = String((await c.json()).word ?? '').slice(0, 60); const m = live.project.meta; if (w) { m.dictionary = [...new Set([...(m.dictionary ?? []), w])]; s.save(); live.send({ type: 'dictionary', word: w }) } })
+
+    // ----- documents and building -----
+    A('GET', '/api/p/:id/root', async (c) => { const { live } = await this.access(c); return { root: await findRoot(live.project, cleanRel(c.url.searchParams.get('path'))) } })
+    A('POST', '/api/p/:id/build', async (c) => { const { live } = await this.access(c); await live.project.flush(); live.builder((await c.json()).root as string).trigger('x.bib') })
+    A('GET', '/api/p/:id/status', async (c) => { const { live } = await this.access(c); const b = live.builder(c.url.searchParams.get('root')!); return { info: b.last, pub: b.publishedId } })
+    A('GET', '/api/p/:id/pdf', async (c) => {
+      const { live } = await this.access(c)
+      const root = c.url.searchParams.get('root')!, id = c.url.searchParams.get('id')
+      const b = live.builder(root), f = b.pdfPath(id ? Math.floor(+id) : undefined) ?? b.pdfPath()
+      if (!f) throw new HttpError(404, 'This document hasn’t been built yet.')
+      c.res.setHeader('Content-Type', 'application/pdf')
+      if (c.url.searchParams.has('download')) c.res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(root).replace(/\.tex$/i, '.pdf'))}`)
+      c.res.end(await fsp.readFile(f))
+    })
+    A('GET', '/api/p/:id/forward', async (c) => {
+      const { live } = await this.access(c); const q = c.url.searchParams
+      const b = live.builder(q.get('root')!)
+      return { rect: b.sync && forward(b.sync, live.project.abs(q.get('path')!), +q.get('from')!, +(q.get('to') ?? q.get('from'))!), pub: b.publishedId }
+    })
+    A('GET', '/api/p/:id/inverse', async (c) => {
+      const { live } = await this.access(c); const q = c.url.searchParams
+      const b = live.builder(q.get('root')!)
+      const hit = b.sync && inverse(b.sync, +q.get('page')!, +q.get('x')!, +q.get('y')!)
+      const rel = hit && live.project.rel(hit.file)
+      return rel ? { path: rel, line: hit.line } : {}
+    })
+    A('GET', '/api/p/:id/index', async (c) => { const { live } = await this.access(c); 
+      const root = cleanRel(c.url.searchParams.get('root')), ix = await live.index(root)
+      return { ...ix, loaded: (await live.builders.get(root)?.inputs() ?? []).filter((f) => /\.(sty|cls)$/.test(f)).map((f) => path.basename(f).replace(/\.\w+$/, '')) }
+    })
+    A('GET', '/api/p/:id/commands', async (c) => { const { live } = await this.access(c); return packageCommands(await live.builder(c.url.searchParams.get('root')!).inputs()) })
+    A('GET', '/api/p/:id/check', async (c) => {
+      const { live } = await this.access(c); const root = cleanRel(c.url.searchParams.get('root')), p = live.project
+      await p.flush()
+      const b = live.builder(root), ix = await live.index(root), order = [...new Set([...(await includes(p, root)), ...b.used()])].filter((f) => /\.tex$/.test(f))
+      const all = async (l: string[]) => Object.fromEntries(await Promise.all(l.map(async (f) => [f, (await p.read(f)) ?? ''] as const)))
+      const local = c.who!.kind === 'local', names = [String(local ? s.data.settings.displayName ?? '' : c.who!.name)]
+      if (local && process.platform === 'darwin') names.push((await run('/usr/bin/id', ['-F'], { cwd: '/', timeout: 3000 }).done).out.trim())
+      return checkDoc({ files: await all(order), order, root, bib: await all(ix.bibFiles), template: c.url.searchParams.get('as') || b.last?.template, names, words: b.last?.words, pages: b.last?.pages, problems: b.last?.diagnostics })
+    })
+    A('POST', '/api/lookup', async (c) => {
+      if (!c.who || c.who.kind === 'guest' && this.config.mode === 'desktop') throw new HttpError(403, 'Only the owner’s app can look things up. Fill the boxes in by hand.')
+      return lookup(String((await c.json()).id ?? '').slice(0, 2000), c.who.kind === 'local')
+    })
+    A('POST', '/api/p/:id/snippet', async (c) => {
+      const { live } = await this.access(c, 'edit'); const b = await c.json()
+      const pdf = await live.builder(b.root as string).snippet(String(b.code ?? '').slice(0, 50_000))
+      if (!pdf) { c.res.statusCode = 204; return void c.res.end() }
+      c.res.setHeader('Content-Type', 'application/pdf'); c.res.end(pdf)
+    })
+    A('POST', '/api/p/:id/format', async (c) => {
+      const { live } = await this.access(c, 'edit')
+      const text = String((await c.json()).text ?? '')
+      const tool = findTool('latexindent', [String(s.data.settings.latexindent ?? ''), path.join(os.homedir(), 'perl5/bin/latexindent')].filter(Boolean))
+      if (!tool) throw new HttpError(500, 'latexindent isn’t installed.')
+      const tmp = await fsp.mkdtemp(path.join(this.config.cacheDir, 'fmt-'))
+      try {
+        await fsp.writeFile(path.join(tmp, 'in.tex'), text)
+        const r = await run(tool, [`-c=${tmp}`, '-o=out.tex', 'in.tex'], { cwd: tmp, env: toolEnv(), timeout: 20_000 }).done
+        const out = await fsp.readFile(path.join(tmp, 'out.tex'), 'utf8').catch(() => undefined)
+        if (r.code !== 0 || !out?.trim()) throw new HttpError(500, `latexindent couldn’t format this file. ${r.out.trim().split('\n')[0] ?? ''}`)
+        return { text: out }
+      } finally { await fsp.rm(tmp, { recursive: true, force: true }) }
+    })
+
+    // ----- Python: only on your own Mac, only started by you -----
+    A('POST', '/api/p/:id/python', async (c) => {
+      this.local(c)
+      const { live } = await this.access(c); const b = await c.json()
+      if (b.stop) return live.python.stop()
+      if (b.interpreter) { if (!fs.existsSync(String(b.interpreter))) throw new HttpError(404, 'There’s no Python at that path.'); live.project.meta.python = String(b.interpreter); s.save(); return { interpreters: interpreters(live.project) } }
+      const edited = [...live.project.guestEdits]
+      if (edited.length && b.approve !== true) throw new HttpError(409, 'Someone else has changed Python files in this project.', { guestEdits: edited })
+      if (edited.length) live.project.clearGuestEdits()
+      await live.python.start(b.path as string)
+    })
+
+    // ----- sharing -----
+    A('GET', '/api/p/:id/share', async (c) => {
+      const { live } = await this.access(c, 'owner'); const id = live.project.meta.id
+      const links = s.data.invites.filter((i) => i.projectId === id).map((i) => ({ role: i.role, url: `${this.shareBase(c)}/j/${i.token}` }))
+      return { links, people: live.people() }
+    })
+    A('POST', '/api/p/:id/share', async (c) => {
+      const { live } = await this.access(c, 'owner'); const b = await c.json()
+      const inv = s.invite(live.project.meta.id, b.role === 'view' ? 'view' : 'edit')
+      if (this.config.mode === 'desktop') await this.listenLan()
+      return { role: inv.role, url: `${this.shareBase(c)}/j/${inv.token}` }
+    })
+    A('POST', '/api/p/:id/unshare', async (c) => {
+      const { live } = await this.access(c, 'owner')
+      s.revoke(live.project.meta.id)
+      for (const cl of live.clients) if (cl.who.kind === 'guest') cl.ws.close(4403)
+      for (const m of this.docConns.values()) for (const ws of m.keys()) if ((ws as never as { guest?: boolean }).guest) ws.close(4403)
+      if (!s.data.invites.length) { this.lan?.close(); this.lan?.closeAllConnections(); this.lan = undefined }
+    })
+    A('GET', '/api/invite/:token', (c) => { this.limit(c.req); const i = s.findInvite(c.params[0]); if (!i) throw new HttpError(404, 'This link has been switched off, or was copied wrong.'); return { project: s.data.projects[i.projectId]?.name, role: i.role } })
+    A('POST', '/api/join', async (c) => {
+      this.limit(c.req)
+      const b = await c.json(); const i = s.findInvite(String(b.token ?? ''))
+      if (!i) throw new HttpError(404, 'This link has been switched off, or was copied wrong.')
+      const p = s.data.projects[i.projectId]
+      if (c.who?.kind === 'user') { if (p.ownerId !== c.who.id && p.members[c.who.id] !== 'edit') { p.members[c.who.id] = i.role; s.save() } return { projectId: p.id, name: p.name, role: s.role(c.who, p) } }
+      if (c.who?.kind === 'local') return { projectId: p.id, name: p.name, role: 'owner' }
+      const name = String(b.name ?? '').trim().slice(0, 40)
+      if (!name) throw new HttpError(400, 'Enter your name so others know who’s typing.')
+      const token = s.createSession({ guest: { id: newId(), name, projectId: p.id, role: i.role, inviteId: i.id } })
+      if (b.app !== true) this.setCookie(c, token)
+      return { projectId: p.id, name: p.name, role: i.role, token: b.app === true ? token : undefined }
+    })
+    /** Join somebody else's project from this app: it becomes a folder on this Mac that stays in step. */
+    A('POST', '/api/join-remote', async (c) => {
+      this.local(c)
+      const b = await c.json()
+      const r = await this.redeem(String(b.link ?? ''), String(b.name || s.data.settings.displayName || os.userInfo().username))
+      const into = b.projectId ? s.data.projects[String(b.projectId)] : undefined
+      if (into) { // send a folder that's already here up to an empty project on a server
+        const m = await fetch(`${r.url}/api/p/${r.projectId}/manifest`, { headers: { Authorization: `Bearer ${r.token}` } }).then((x) => x.json()) as unknown[]
+        if (r.role !== 'edit') throw new HttpError(400, 'That link only allows viewing. Ask for an editing link.')
+        if (m.length) throw new HttpError(409, 'That project already has files in it. Create an empty one on the server, or join it as a new folder instead.')
+        into.remote = { url: r.url, projectId: r.projectId, token: r.token }
+        s.save()
+        ;(await this.open(into.id)).startMirror()
+        return into
+      }
+      let dir = path.join(projectsDir(), r.name.replace(/[/\\:\0]/g, '-').replace(/^\.+/, '') || 'Shared project')
+      for (let n = 2; await exists(dir); n++) dir = dir.replace(/( \d+)?$/, ` ${n}`)
+      await fsp.mkdir(dir, { recursive: true })
+      return this.addProject(dir, r.name, { remote: { url: r.url, projectId: r.projectId, token: r.token }, members: { local: r.role } })
+    })
+    A('POST', '/api/p/:id/unlink-remote', async (c) => { this.local(c); const { live } = await this.access(c); live.mirror?.stop(); live.mirror = undefined; live.mirrorState = undefined; delete live.project.meta.remote; live.project.meta.members = {}; s.save() })
+
+    // ----- Overleaf -----
+    A('POST', '/api/p/:id/overleaf', async (c) => {
+      this.local(c)
+      const { live } = await this.access(c); const b = await c.json(); const m = live.project.meta
+      if (b.unlink) { delete m.overleaf; s.save(); live.overleafAuto(); return }
+      if (typeof b.auto === 'boolean' && m.overleaf) { m.overleaf.auto = b.auto; s.save(); live.overleafAuto(); return }
+      if (b.url) {
+        const url = Overleaf.checkUrl(String(b.url))
+        if (m.overleaf && m.overleaf.url !== url) await fsp.rm(path.join(live.project.store, 'overleaf'), { recursive: true, force: true })
+        if (b.token) await live.overleaf.saveToken(url, String(b.token).trim())
+        const before = m.overleaf
+        m.overleaf = { url, auto: before?.auto ?? true }
+        try { const r = await live.syncOverleaf(b.prefer as never); s.save(); live.overleafAuto(); return r }
+        catch (e) { m.overleaf = before; s.save(); throw e }
+      }
+      return live.syncOverleaf(b.prefer === 'mine' || b.prefer === 'theirs' ? b.prefer : undefined)
+    })
+  }
+
+  private async vscodeWords(p: Project): Promise<string[]> {
+    if (this.config.mode !== 'desktop') return []
+    const out: string[] = []
+    for (const d of [p.dir, path.dirname(p.dir), path.dirname(path.dirname(p.dir)), path.dirname(path.dirname(path.dirname(p.dir)))]) {
+      const t = await fsp.readFile(path.join(d, '.vscode/settings.json'), 'utf8').catch(() => '')
+      const list = /"cSpell\.words"\s*:\s*\[([^\]]*)\]/.exec(t)?.[1]
+      if (list) for (const m of list.matchAll(/"([^"]+)"/g)) out.push(m[1])
+    }
+    return out
+  }
+  private async redeem(link: string, name: string) {
+    const m = /^(https?:\/\/[^/\s]+)\/j\/([\w-]+)\/?$/.exec(link.trim())
+    if (!m) throw new HttpError(400, 'That doesn’t look like a Photon share link. It should contain /j/ near the end.')
+    const res = await fetch(`${m[1]}/api/join`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: m[2], name, app: true }), signal: AbortSignal.timeout(10_000) })
+      .catch(() => { throw new HttpError(502, 'Couldn’t reach that computer. Check it’s switched on, sharing, and on the same network as you.') })
+    const b = await res.json().catch(() => ({})) as Record<string, string>
+    if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, b.error ?? 'That link didn’t work.')
+    return { url: m[1], token: b.token, projectId: b.projectId, name: b.name, role: b.role as 'edit' | 'view' }
+  }
+  private lanPort() { return this.config.port + 1 }
+  private shareBase(c: Ctx) {
+    if (this.config.mode === 'hosted') return c.origin
+    const ip = Object.values(os.networkInterfaces()).flat().find((i) => i && !i.internal && i.family === 'IPv4' && !i.address.startsWith('169.254'))?.address ?? '127.0.0.1'
+    return `http://${ip}:${this.lanPort()}`
+  }
+  async listenLan() {
+    if (this.lan) return
+    const srv = http.createServer((q, r) => void this.handle(q, r))
+    srv.on('upgrade', (q, sock, head) => void this.upgrade(q, sock as never, head))
+    await new Promise<void>((ok, no) => { srv.once('error', () => no(new HttpError(500, `Port ${this.lanPort()} is in use by another program, so sharing couldn’t start.`))); srv.listen(this.lanPort(), '0.0.0.0', ok) })
+    this.lan = srv
+  }
+
+  // ---------- live connections ----------
+  private async upgrade(req: http.IncomingMessage, socket: import('node:net').Socket, head: Buffer) {
+    const deny = (code: number) => { socket.write(`HTTP/1.1 ${code} Denied\r\nConnection: close\r\n\r\n`); socket.destroy() }
+    socket.on('error', () => {})
+    try {
+      const at = new URL(req.url ?? '/', 'http://x').pathname.split('/').map(decodeURIComponent)
+      const who = this.who(req)
+      if (!this.sameOrigin(req) || !who) return deny(401)
+      const meta = at[1] === 'ws' ? this.store.data.projects[at[3]] : undefined
+      const role = meta && this.store.role(who, meta)
+      if (!meta || !role) return deny(403)
+      const live = await this.open(meta.id)
+      if (at[2] === 'events') return this.wss.handleUpgrade(req, socket, head, (ws) => this.events(ws, live, who, role))
+      if (at[2] === 'doc') {
+        const doc = await live.project.openId(at[4]).catch(() => undefined)
+        this.wss.handleUpgrade(req, socket, head, (ws) => (doc ? this.join(ws, live, doc, who, role) : ws.close(4404, 'gone')))
+        return
+      }
+      deny(404)
+    } catch { deny(500) }
+  }
+  private keepAlive(ws: WebSocket) {
+    let ok = true
+    ws.on('pong', () => { ok = true })
+    ws.on('error', () => {})
+    const t = setInterval(() => { if (!ok) return ws.terminate(); ok = false; ws.ping() }, 30_000)
+    ws.on('close', () => clearInterval(t))
+  }
+  private events(ws: WebSocket, live: Live, who: Principal, role: Role) {
+    const c: Client = { ws, who, role }
+    live.clients.add(c)
+    this.keepAlive(ws)
+    const people = () => live.send({ type: 'people', people: live.people() })
+    people()
+    ws.on('message', (d) => {
+      try {
+        const m = JSON.parse(String(d))
+        if (m.type === 'root' && typeof m.root === 'string') {
+          c.root = cleanRel(m.root)
+          const b = live.builder(c.root)
+          if (b.last) ws.send(JSON.stringify({ type: 'build', info: b.last, pub: b.publishedId }))
+          b.trigger()
+        }
+      } catch { /* ignore malformed messages */ }
+    })
+    ws.on('close', () => {
+      live.clients.delete(c)
+      people()
+      if (!live.clients.size) setTimeout(() => { if (!live.clients.size) void live.project.flush() }, 1000)
+    })
+  }
+
+  /** The Yjs wire protocol: merges everyone's typing and passes cursors around. */
+  private join(ws: WebSocket, live: Live, doc: Doc, who: Principal, role: Role) {
+    ws.binaryType = 'arraybuffer'
+    ;(ws as never as { guest: boolean }).guest = who.kind === 'guest'
+    this.keepAlive(ws)
+    let conns = this.docConns.get(doc)
+    if (!conns) {
+      const m = conns = new Map()
+      this.docConns.set(doc, m)
+      const all = (buf: Uint8Array) => { for (const c of m.keys()) if (c.readyState === 1) c.send(buf) }
+      doc.y.on('update', (u: Uint8Array) => {
+        const e = encoding.createEncoder(); encoding.writeVarUint(e, 0); syncProtocol.writeUpdate(e, u); all(encoding.toUint8Array(e))
+      })
+      doc.awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
+        const mine = m.get(origin as WebSocket)
+        if (mine) { added.forEach((i) => mine.add(i)); removed.forEach((i) => mine.delete(i)) }
+        const e = encoding.createEncoder(); encoding.writeVarUint(e, 1)
+        encoding.writeVarUint8Array(e, awarenessProtocol.encodeAwarenessUpdate(doc.awareness, [...added, ...updated, ...removed]))
+        all(encoding.toUint8Array(e))
+      })
+    }
+    conns.set(ws, new Set())
+    const locked = role === 'view' || (isRc(doc.path) && role !== 'owner')
+    ws.on('message', (data) => {
+      try {
+        const d = decoding.createDecoder(new Uint8Array(data as ArrayBuffer))
+        const type = decoding.readVarUint(d)
+        if (type === 0) {
+          const kind = decoding.peekVarUint(d)
+          if (kind !== 0 && locked) return // viewers can ask for the text but never change it
+          const e = encoding.createEncoder(); encoding.writeVarUint(e, 0)
+          const before = kind !== 0 && who.kind !== 'local' ? doc.text.toString() : ''
+          syncProtocol.readSyncMessage(d, e, doc.y, ws)
+          if (kind !== 0 && who.kind !== 'local' && doc.path.endsWith('.py') && doc.text.toString() !== before) live.project.markGuestEdit(doc.path)
+          if (encoding.length(e) > 1) ws.send(encoding.toUint8Array(e))
+        } else if (type === 1) awarenessProtocol.applyAwarenessUpdate(doc.awareness, decoding.readVarUint8Array(d), ws)
+      } catch (e) { console.error('bad message', (e as Error).message); ws.close(1003) }
+    })
+    ws.on('close', () => {
+      const ids = conns!.get(ws)
+      conns!.delete(ws)
+      if (ids?.size && !doc.closed) awarenessProtocol.removeAwarenessStates(doc.awareness, [...ids], null)
+    })
+    const e = encoding.createEncoder(); encoding.writeVarUint(e, 0); syncProtocol.writeSyncStep1(e, doc.y); ws.send(encoding.toUint8Array(e))
+    const states = [...doc.awareness.getStates().keys()]
+    if (states.length) { const a = encoding.createEncoder(); encoding.writeVarUint(a, 1); encoding.writeVarUint8Array(a, awarenessProtocol.encodeAwarenessUpdate(doc.awareness, states)); ws.send(encoding.toUint8Array(a)) }
+  }
+  closeDoc(d: Doc) { for (const ws of this.docConns.get(d)?.keys() ?? []) ws.close(4404, 'gone'); this.docConns.delete(d) }
+
+  async listen(): Promise<number> {
+    for (let port = this.config.port, n = 0; ; port += 10, n++) {
+      try {
+        await new Promise<void>((ok, no) => { this.server.once('error', no); this.server.listen(port, this.config.host, () => { this.server.off('error', no); ok() }) })
+        this.config.port = port
+        break
+      } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE' || n > 20 || this.config.mode === 'hosted') throw e }
+    }
+    if (this.config.mode === 'desktop' && this.store.data.invites.length) await this.listenLan().catch(() => {})
+    return this.config.port
+  }
+  async close() {
+    this.lan?.close(); this.lan?.closeAllConnections()
+    this.server.close()
+    for (const l of this.live.values()) await l.then((x) => x.stop(), () => {})
+    this.wss.clients.forEach((c) => c.terminate())
+    this.server.closeAllConnections()
+  }
+}

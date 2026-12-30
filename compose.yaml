@@ -1,0 +1,14 @@
+# DOMAIN=photon.example.com docker compose up -d
+services:
+  photon:
+    build: .
+    restart: unless-stopped
+    environment: { PUBLIC_URL: "https://${DOMAIN:?set DOMAIN to your web address}", TRUST_PROXY: "1" }
+    volumes: ["photon:/data"]
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN} --to photon:4870
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+volumes: { photon: {}, caddy: {} }

@@ -1,0 +1,7 @@
+node_modules
+dist
+photon-data
+.env
+.git
+docs
+test
