@@ -4,7 +4,7 @@
  */
 export interface LineBox { x: number; y: number; w: number; h: number; items: { tag: number; line: number; x: number }[] }
 export interface SyncMap { inputs: Map<number, string>; pages: Map<number, LineBox[]> }
-export interface Rect { page: number; x: number; y: number; w: number; h: number; exact: boolean; col: { x: number; w: number }; leading: number }
+export interface Rect { page: number; x: number; y: number; w: number; h: number; exact: boolean; col: { x: number; w: number }; leading: number; parts: { page: number; y: number; h: number; n: number }[] }
 
 const BP = 72 / 72.27 / 65536 // TeX scaled points to PDF points
 
@@ -94,6 +94,8 @@ export function forward(map: SyncMap, file: string, from: number, to: number): R
     else clusters.push({ page, x: box.x, y: box.y, r: box.x + box.w, b: box.y + box.h, n })
   }
   const c = clusters.reduce((a, b) => (b.n > a.n ? b : a))
+  // A block can run over the end of a page or column. Page numbers and the like are too small to count as a piece of it.
+  const all = clusters.reduce((a, x) => a + x.n, 0), parts = clusters.filter((x) => x === c || x.n >= Math.max(8, all * 0.05)).map((x) => ({ page: x.page, y: x.y, h: x.b - x.y, n: x.n }))
   // The text column this sits in: of the lines around it, the width used most across the whole document.
   // Counting only this page isn't enough, because a long table can have more rows than there are lines of text.
   const mid = (c.x + c.r) / 2, wide = (b: LineBox) => b.w > 90 && b.w < 1200
@@ -108,7 +110,7 @@ export function forward(map: SyncMap, file: string, from: number, to: number): R
   const col = top ? { x: top.x, w: top.w } : { x: c.x, w: c.r - c.x }
   const same = lines.filter((b) => Math.abs(b.x - col.x) < 2 && Math.abs(b.w - col.w) < 2).map((b) => b.y + b.h).sort((a, b) => a - b)
   const gaps = same.slice(1).map((y, i) => y - same[i]).filter((g) => g > 7 && g < 40).sort((a, b) => a - b)
-  return { page: c.page, x: c.x, y: c.y, w: c.r - c.x, h: c.b - c.y, exact, col, leading: gaps[gaps.length >> 1] ?? 13 }
+  return { page: c.page, x: c.x, y: c.y, w: c.r - c.x, h: c.b - c.y, exact, col, leading: gaps[gaps.length >> 1] ?? 13, parts }
 }
 
 export function inverse(map: SyncMap, page: number, x: number, y: number): { file: string; line: number } | undefined {

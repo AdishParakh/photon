@@ -9,6 +9,8 @@ import type { Rect } from '../../server/synctex'
 const SECTION = /^\s*\\(part|chapter|section|subsection|subsubsection)\b/
 const EDGE = /\\(begin|end)\s*\{document\}|\\(maketitle|tableofcontents|printbibliography|appendix|newpage|clearpage|documentclass|usepackage)\b/
 
+/** Things that stand apart from the paragraph around them, even with no blank line between. */
+const APART = /\\(begin|end)\s*\{(equation|align|gather|multline|eqnarray|displaymath|flalign|alignat|figure|table|wrapfigure|itemize|enumerate|description|quote|quotation|center|longtable|verbatim|lstlisting|minted|algorithm|abstract)\*?\}/
 /** The lines that make up the block around the cursor: a paragraph, a list, a figure, an equation. */
 export function blockAt(m: monaco.editor.ITextModel, line: number): { from: number; to: number } | undefined {
   const n = m.getLineCount(), get = (i: number) => m.getLineContent(i)
@@ -33,7 +35,8 @@ export function blockAt(m: monaco.editor.ITextModel, line: number): { from: numb
     if (d <= 0) { to = i; break }
     to = Math.max(line, i)
   }
-  const stop = (i: number) => !get(i).trim() || SECTION.test(code(i)) || EDGE.test(code(i))
+  if (depth && APART.test(code(from))) return { from, to }
+  const stop = (i: number) => !get(i).trim() || SECTION.test(code(i)) || EDGE.test(code(i)) || APART.test(code(i))
   while (from > 1 && !stop(from - 1) && to - from < 150) {
     from--
     if (/\\end\s*\{/.test(code(from)) && !/\\begin\s*\{/.test(code(from))) for (let d = 1; from > 1 && d > 0; ) { from--; for (const x of code(from).matchAll(/\\(begin|end)\s*\{/g)) d += x[1] === 'end' ? 1 : -1 }
@@ -52,6 +55,17 @@ export function imageUrl(name: string): string | undefined {
   const want = (dir + name).split('/').reduce<string[]>((a, x) => { if (x === '..') a.pop(); else if (x && x !== '.') a.push(x); return a }, []).join('/')
   const f = p.tree.find((t) => t.path === want) ?? p.tree.find((t) => IMAGE.test(t.path) && (t.path.replace(IMAGE, '') === want || t.path.endsWith('/' + name) || t.path.replace(IMAGE, '').endsWith('/' + name)))
   return f && IMAGE.test(f.path) ? P('/raw') + q({ path: f.path, v: Math.round(f.mtime) }) : undefined
+}
+
+/** The line of a block that's being typed on, judged by how far through its text the cursor is. */
+export function spot(r: Rect, through: number) {
+  let left = Math.min(1, Math.max(0, through)) * r.parts.reduce((a, p) => a + p.n, 0)
+  for (const [i, p] of r.parts.entries()) {
+    if (left > p.n && i < r.parts.length - 1) { left -= p.n; continue }
+    const h = Math.min(p.h, r.leading * 1.5)
+    return { page: p.page, x: r.x, w: r.w, h, y: p.y + (p.h - h) * Math.min(1, left / Math.max(1, p.n)) }
+  }
+  return r
 }
 
 /**
@@ -135,7 +149,10 @@ export class LiveOverlay {
 
     const a = this.seek(path, b, r)
     if (a.found) { await a.found; if (this.anchor !== a) return }
-    if (a.rect && !a.moved && settings.value.follow) this.view.reveal(a.rect)
+    if (a.rect && !a.moved && settings.value.follow) {
+      const now = editor.getPosition()!, before = d.model.getValueInRange({ startLineNumber: b.from, startColumn: 1, endLineNumber: Math.max(b.from, now.lineNumber), endColumn: now.column }).length
+      this.view.reveal(spot(a.rect, before / Math.max(1, src.length)))
+    }
     a.moved = true
     if (this.shown) this.place()
   }
@@ -182,9 +199,10 @@ export class LiveOverlay {
     const r = this.anchor?.rect, page = r && this.view.pages[r.page - 1]
     const ix = index.value, s = this.view.scale
     this.body.className = `live-body f-${ix?.font ?? 'cm'}`
-    if (!r || !page?.canvas || !page.canvas.width) {
+    // A block that runs over a page break can't be drawn in one place, so it's shown underneath until the real page arrives.
+    if (!r || r.parts.length > 1 || !page?.canvas || !page.canvas.width) {
       this.box.remove()
-      if (this.anchor && !r) { this.dock.hidden = false; this.body.removeAttribute('style'); this.dock.replaceChildren(this.body) }
+      if (this.anchor && (!r || r.parts.length > 1)) { this.dock.hidden = false; this.body.removeAttribute('style'); this.dock.replaceChildren(this.body) }
       return
     }
     this.dock.hidden = true; this.dock.replaceChildren()

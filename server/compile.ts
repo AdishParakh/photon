@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { findTool, texDir, toolEnv } from './config.ts'
+import { COUNT_RULES } from './count.ts'
 import { includes } from './intel.ts'
 import { isRc, type Project } from './project.ts'
 import { parseSynctex, type SyncMap } from './synctex.ts'
@@ -355,7 +356,9 @@ export class Builder {
     // Files pulled in through the document's own macros, which texcount can't follow by itself.
     const seen = new Set(await includes(this.project, this.root))
     const extra = this.used().filter((f) => !seen.has(f) && !/(^|\/)generated\//.test(f)).map((f) => path.relative(this.cwd, path.join(this.project.dir, f)))
-    const r = await this.exec('texcount', ['-merge', '-q', '-total', `${this.name}.tex`, ...extra], { timeout: 20_000 }).done
+    const rules = path.join(this.dir('snip'), 'count.txt')
+    await fsp.writeFile(rules, COUNT_RULES)
+    const r = await this.exec('texcount', ['-merge', '-q', '-total', `-opt=${rules}`, `${this.name}.tex`, ...extra], { timeout: 20_000 }).done
     const n = (re: RegExp) => +(re.exec(r.out)?.[1] ?? 0)
     if (!/Words in text/.test(r.out)) return
     const words = { text: n(/Words in text: (\d+)/), headers: n(/Words in headers: (\d+)/), other: n(/Words outside text[^:]*: (\d+)/) }

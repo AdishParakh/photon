@@ -4,7 +4,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 export { pdfjs }
 
-interface Page { div: HTMLDivElement; canvas?: HTMLCanvasElement; text?: HTMLDivElement; w: number; h: number; gen: number; busy?: Promise<void> }
+interface Page { div: HTMLDivElement; canvas?: HTMLCanvasElement; text?: HTMLDivElement; links?: HTMLDivElement; w: number; h: number; gen: number; busy?: Promise<void> }
 
 /** Shows the built PDF. New versions replace the old page by page, off screen first, so nothing flickers. */
 export class PdfView {
@@ -81,7 +81,7 @@ export class PdfView {
     const seen = (p: Page) => p.div.offsetTop < bottom && p.div.offsetTop + p.div.offsetHeight > top
     near.sort((a, b) => +seen(b.p) - +seen(a.p))
     for (const { p, i } of near) await this.paint(p, i)
-    for (const p of this.pages) if (p.canvas && !near.some((n) => n.p === p)) { p.canvas.width = 0; p.canvas.remove(); p.text?.remove(); p.canvas = p.text = undefined; p.gen = 0 }
+    for (const p of this.pages) if (p.canvas && !near.some((n) => n.p === p)) { p.canvas.width = 0; p.canvas.remove(); p.text?.remove(); p.links?.remove(); p.canvas = p.text = p.links = undefined; p.gen = 0 }
   }
   private async paint(p: Page, i: number) {
     if (p.gen === this.gen || !this.doc) return
@@ -103,9 +103,35 @@ export class PdfView {
       text.className = 'textLayer'
       text.style.setProperty('--total-scale-factor', String(this.scale)); text.style.setProperty('--scale-factor', String(this.scale))
       await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: text, viewport: page.getViewport({ scale: this.scale }) }).render()
-      if (gen === this.gen) { p.text?.remove(); p.text = text; p.div.append(text) }
+      const links = await this.links(doc, page)
+      if (gen === this.gen) { p.text?.remove(); p.links?.remove(); p.text = text; p.links = links; p.div.append(text, links) }
     })().catch(() => {}).finally(() => { p.busy = undefined })
     await p.busy
+  }
+  /** Places to press over the page's links. Web links open in the browser; the rest move around the document. */
+  private async links(doc: pdfjs.PDFDocumentProxy, page: pdfjs.PDFPageProxy) {
+    const box = document.createElement('div'), v = page.getViewport({ scale: 1 })
+    box.className = 'links'
+    for (const a of await page.getAnnotations().catch(() => [])) {
+      const web = typeof a.url === 'string' && /^(https?|mailto):/i.test(a.url)
+      if (a.subtype !== 'Link' || (!web && !a.dest)) continue
+      const [x, y] = v.convertToViewportPoint(a.rect[0], a.rect[1]), [X, Y] = v.convertToViewportPoint(a.rect[2], a.rect[3]), l = document.createElement('a')
+      Object.assign(l.style, { left: `${(Math.min(x, X) / v.width) * 100}%`, top: `${(Math.min(y, Y) / v.height) * 100}%`, width: `${(Math.abs(X - x) / v.width) * 100}%`, height: `${(Math.abs(Y - y) / v.height) * 100}%` })
+      if (web) { l.href = a.url; l.target = '_blank'; l.rel = 'noopener noreferrer'; l.title = a.url; l.setAttribute('aria-label', a.url) }
+      else { l.href = '#'; l.setAttribute('aria-label', 'Go to this part of the document'); l.onclick = (e) => { e.preventDefault(); if (!getSelection()?.toString()) void this.follow(doc, a.dest) } }
+      box.append(l)
+    }
+    return box
+  }
+  private async follow(doc: pdfjs.PDFDocumentProxy, dest: string | any[]) {
+    try {
+      const d = typeof dest === 'string' ? await doc.getDestination(dest) : dest
+      if (!d || doc !== this.doc) return
+      const i = typeof d[0] === 'number' ? d[0] : await doc.getPageIndex(d[0]), p = this.pages[i], top = d[1]?.name === 'XYZ' ? d[3] : /^FitB?H$/.test(d[1]?.name) ? d[2] : null
+      if (!p) return
+      const y = typeof top === 'number' ? (await doc.getPage(i + 1)).getViewport({ scale: 1 }).convertToViewportPoint(0, top)[1] : 0
+      this.el.scrollTo({ top: p.div.offsetTop + Math.max(0, y) * this.scale - 24 })
+    } catch { /* a link to somewhere that isn't there */ }
   }
   /** Scroll a spot into view and, if asked, flash it. */
   reveal(r: { page: number; x: number; y: number; w: number; h: number }, flash = false, force = false) {

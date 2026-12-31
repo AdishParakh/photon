@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { after, before } from 'node:test'
+import { findTool } from '../server/config.ts'
+import { COUNT_RULES } from '../server/count.ts'
 import { sample } from './sample-docx.ts'
 import { start, until } from './help.ts'
 
@@ -28,6 +31,23 @@ test('it builds, and jumps between the page and the code', async () => {
   const f = (await s.me.call('GET', `/api/p/${id}/forward?root=main.tex&path=main.tex&from=4`)).json.rect
   assert.ok(f, 'no place found for line 4')
   assert.ok(await until(async () => (await s.me.call('GET', `/api/p/${id}/status?root=main.tex`)).json.info.words?.text === 2, 'the word count'))
+})
+test('only the words of the text are counted', () => {
+  const f = path.join(s.dir, 'count'); fs.mkdirSync(f); fs.writeFileSync(path.join(f, 'rules.txt'), COUNT_RULES)
+  fs.writeFileSync(path.join(f, 'a.tex'), String.raw`\documentclass{article}
+\begin{document}
+\section{Not here}
+One two \parencite[see][12]{key} \textcite{key} \autocites{a}{b} \href{https://a.b/c}{three four} \url{https://a.b/c} \ref{x}\footnote{no no}
+\begin{longtable}{ll} a & b \ c & d \end{longtable}
+\begin{lstlisting}[language=Python]
+x = 1
+\end{lstlisting}
+\begin{table}\caption{no}\begin{tabular}{l} no \end{tabular}\end{table}
+\begin{equation} a = b \text{ since no} \end{equation} five $x$ \textbf{six}.
+\end{document}
+`)
+  const out = execFileSync(findTool('texcount')!, ['-opt=rules.txt', 'a.tex'], { cwd: f, encoding: 'utf8' })
+  assert.match(out, /Words in text: 6\n/); assert.ok(!/Invalid/.test(out))
 })
 test('files can’t be reached outside the project', async () => {
   for (const p of ['../data/photon.json', '/etc/passwd', '..%2f..%2fx', 'a/../../data']) assert.notEqual((await s.me.call('GET', `/api/p/${id}/raw?path=${encodeURIComponent(p)}`)).status, 200, p)
