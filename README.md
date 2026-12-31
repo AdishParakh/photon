@@ -1,7 +1,7 @@
 # Photon
 
 A LaTeX editor for the Mac that shows the finished page as you type, and lets friends write with you.
-It's made for IB students, and for what comes after.
+For reports, papers, essays, letters and slides, whether or not you've used LaTeX before.
 
 ![Photon, with the code on the left and the finished page on the right](docs/screenshot.png)
 
@@ -9,8 +9,10 @@ It's made for IB students, and for what comes after.
 
 - **The page keeps up with you.** The paragraph you're editing redraws at once. The exact PDF follows a second or two later.
 - **You don't need to know LaTeX.** Buttons and forms add equations, figures, tables, graphs, references and citations. Ten short lessons teach the rest.
-- **IB templates.** IAs and extended essays by subject, the TOK essay, the HL essay and the EE reflective statement. Each comes in two looks. *IA or EE format* does the same to something you've already written.
-- **College templates.** CV, cover letter, Common App essay, UC questions, UCAS statement, problem sets, lecture notes, lab reports, papers and slides.
+- **Your documents at a glance.** The start screen shows the first page of everything you've opened, and you can search or sort them.
+- **Templates for most things.** Reports, letters, proposals, invoices, books, essays, theses, lab reports, posters, slides, tests, CVs and application essays.
+- **Journal formats.** IEEE, ACM, Springer LNCS, JMLR, Elsevier, APS and AIP, AAS, MNRAS, ACS, Quantum, AMS and APA, each using the publisher's own LaTeX class.
+- **IB coursework.** IAs, extended essays, the TOK essay and the HL essay, in two looks. *Format as IB work*, in the More menu, does the same to something you've already written.
 - **Check before handing in.** Finds words over the limit, your name in anonymous work, notes left behind, figures nobody mentions and sources nobody cites. It also shows how many words each part has.
 - **Graphs from data.** Paste columns from a spreadsheet. Get error bars, a best-fit line, and a gradient with its uncertainty.
 - **Sources in one step.** Paste a DOI, an ISBN, an arXiv number or a web address.
@@ -19,7 +21,11 @@ It's made for IB students, and for what comes after.
 
 ## Install
 
-You need [MacTeX](https://tug.org/mactex) for the LaTeX part, and [Node](https://nodejs.org) 22 or newer to build the app.
+**Download:** get `Photon-for-Mac.zip` from the [latest release](https://github.com/AdishParakh/photon/releases/latest). It needs a Mac with an Apple chip, and the note inside explains how to open it the first time.
+
+If your Mac has no LaTeX, Photon offers to install it the first time you open it: about 300 MB from TeX Live, with the signature checked, kept in `~/Library/PhotonTools` with no password needed. If you already have [MacTeX](https://tug.org/mactex), it uses that. Missing LaTeX packages, Python packages, Git and Python are offered the same way, and nothing is installed until you say yes.
+
+To build it yourself, you need [Node](https://nodejs.org) 22 or newer:
 
 ```bash
 npm install
@@ -62,7 +68,7 @@ Point the domain at the machine first. The log shows a sign-up code for the firs
 npm run app
 ```
 
-`npm test` runs the server tests, which need a LaTeX install. `npm run test:app` drives the real app. `server/` builds documents and syncs them, `web/` is the interface, `shared/` holds the templates and checks, and `desktop/` is the Mac shell.
+`npm test` runs the server tests, which need a LaTeX install. `npm run test:app` drives the real app. `node test/setup.mjs prompt` clicks through the install prompts, and downloads for real. `server/` builds documents and syncs them, `web/` is the interface, `shared/` holds the templates and checks, and `desktop/` is the Mac shell.
 
 ## Use of AI tools
 

@@ -1,6 +1,6 @@
 import { signal } from '@preact/signals'
 import { useEffect, useMemo, useState } from 'preact/hooks'
-import { MORE } from '../../shared/college'
+import { BY, CATS } from '../../shared/templates'
 import { TEMPLATES } from '../../shared/ib'
 import { countWords, bodyOf, paragraphs, toText } from '../../shared/text'
 import type { Finding, Report } from '../../shared/check'
@@ -11,7 +11,7 @@ import { docs, editor, go } from './docs'
 import { ensurePackage, insertBlock, replaceLines, safe, uniqueLabel } from './insert'
 import { monaco } from './monaco'
 import { math } from './render'
-import { active, attempt, base, dialog, P, project, root, toast } from './state'
+import { active, attempt, base, dialog, me, P, project, root, toast } from './state'
 
 const close = () => { dialog.value = undefined }
 
@@ -71,7 +71,7 @@ export function CheckForm() {
   const jump = (f: Finding) => { if (f.file) { close(); go(f.file, f.line) } }, fix = r?.findings.filter((f) => f.level === 'fix') ?? [], look = r?.findings.filter((f) => f.level === 'look') ?? [], most = Math.max(1, ...(r?.sections.map((s) => s.words) ?? []))
   const list = (l: Finding[], c: string) => <div class="finds">{l.map((f) => <button disabled={!f.file} onClick={() => jump(f)}><i class={c} /><span>{f.text}</span>{f.file && <small>{base(f.file)}:{f.line}</small>}</button>)}</div>
   return <Modal wide title="Check before handing in" foot={<><button class="left" onClick={load}>Check again</button><button class="main" onClick={close}>Done</button></>}>
-    <label class="lab" for="as">What is it for?</label><select id="as" value={as || r?.template || ''} onChange={(e) => choose(e.currentTarget.value)}><option value="" disabled={!!r?.template && !as}>Choose, to check its limits</option>{([['ia', 'Internal assessments'], ['ee', 'Extended essays'], ['core', 'TOK and HL essay']] as const).map(([k, n]) => <optgroup label={n}>{TEMPLATES.filter((t) => t.kind === k).map((t) => <option value={t.id}>{t.subject}{k === 'core' ? '' : ` ${k.toUpperCase()}`}</option>)}</optgroup>)}<optgroup label="College">{MORE.map((m) => <option value={m.id}>{m.name}</option>)}</optgroup></select>
+    <label class="lab" for="as">What is it for?</label><select id="as" value={as || r?.template || ''} onChange={(e) => choose(e.currentTarget.value)}><option value="" disabled={!!r?.template && !as}>Choose, to check its limits</option>{CATS.map(([c, n]) => <optgroup label={n}>{BY[c].map((m) => <option value={m.id}>{m.name}</option>)}</optgroup>)}{([['ia', 'IB internal assessments'], ['ee', 'IB extended essays'], ['core', 'IB TOK and HL essay']] as const).map(([k, n]) => <optgroup label={n}>{TEMPLATES.filter((t) => t.kind === k).map((t) => <option value={t.id}>{t.subject}{k === 'core' ? '' : ` ${k.toUpperCase()}`}</option>)}</optgroup>)}</select>
     {!r ? <p class="hint">Reading the document…</p> : <>
       {!fix.length && r.template && <p class="hint good">Nothing has to be fixed. Read it through once more yourself: this can’t judge the writing.</p>}
       {fix.length > 0 && <><h3>Fix these</h3>{list(fix, 'error')}</>}{look.length > 0 && <><h3>Worth a look</h3>{list(look, 'warning')}</>}
@@ -108,4 +108,51 @@ export function readAloud() {
     bits.forEach((b, k) => { const u = new SpeechSynthesisUtterance(b); u.lang = 'en'; u.onerror = (e) => { if (mine === turn && !/cancel|interrupt/.test(e.error)) { stopReading(); toast('This computer has no voice to read with.', 'error') } }; if (k === bits.length - 1) u.onend = () => next(i + 1); speechSynthesis.speak(u) })
   }
   next(0)
+}
+
+// ---------- installing what's missing ----------
+interface Setup { what?: string; step: string; done: number; total: number; running: boolean; error?: string; finished?: string; tex: boolean; git: boolean; python: boolean }
+export const setup = signal<Setup | undefined>()
+let watching = false
+/** Follows an install until it ends, even with the window closed, then lets the rest of the app know. */
+export async function watchSetup() {
+  if (watching) return
+  watching = true
+  try {
+    for (;;) {
+      const s = await api<Setup>('GET', '/api/setup').catch(() => undefined)
+      if (s) setup.value = s
+      if (s && !s.running) {
+        if (s.finished) { me.value = await api('GET', '/api/me'); toast(s.finished); if (s.what !== 'python' && project.value && root.value) void attempt(api('POST', P('/build'), { root: root.value })) }
+        else if (s.error && dialog.value?.name !== 'setup') toast(s.error, 'error')
+        return
+      }
+      await new Promise((r) => setTimeout(r, 500))
+    }
+  } finally { watching = false }
+}
+export const setupLine = (s: Setup) => `${s.step}${s.total ? ` ${Math.floor((100 * s.done) / s.total)}%` : '…'}`
+/** The package file, engine or module a message says is missing, if Photon could fetch it. */
+export const lacking = (m: string) => !me.value?.ownTex ? undefined : /^(xelatex) isn’t installed/.exec(m)?.[1] ?? /File [`'‘"]([\w.+-]+\.(?:sty|cls|def|ldf|bst|bbx|cbx|lbx|fd|clo))['’"] not found/.exec(m)?.[1] ?? (/biblatex.*Style '([\w-]+)' not found/.exec(m)?.[1] ?? '').replace(/(.+)/, '$1.bbx') ?? undefined
+export function SetupForm() {
+  const { need, item } = dialog.value as unknown as { need: string; item?: string }, s = setup.value, busy = s?.running
+  const [asked, setAsked] = useState(!!busy), [apple, setApple] = useState(false), can = me.value?.canInstall
+  const go = async () => { setAsked(true); const r = await attempt(api('POST', '/api/setup', need === 'tex' ? { what: 'tex' } : need === 'module' ? { what: 'python', name: item } : { what: 'package', name: item }).then(() => true)); if (r) { setup.value = { ...(setup.value ?? { tex: false, git: false, python: false }), step: 'Starting', done: 0, total: 0, running: true, error: undefined, finished: undefined }; void watchSetup() } else setAsked(false) }
+  useEffect(() => { // Apple's installer runs in its own window, so keep looking until it's done.
+    if (!apple) return
+    const t = setInterval(() => void api<Setup>('GET', '/api/setup').then((x) => { if (x.git && x.python) { clearInterval(t); close(); toast('Apple’s tools are ready. Try again.') } }, () => {}), 3000)
+    return () => clearInterval(t)
+  }, [apple])
+  if (need === 'git' || need === 'python') return <Modal title={need === 'git' ? 'Overleaf sync needs Git' : 'Running scripts needs Python'} foot={<><button onClick={close}>{apple ? 'Close' : 'Not now'}</button>{!apple && <button class="main" onClick={() => { setApple(true); void attempt(api('POST', '/api/setup', { what: 'apple' })) }}>Install from Apple</button>}</>}>
+    {apple ? <p>Apple’s window has opened, perhaps behind this one. Press <b>Install</b> there. Photon notices when it’s finished.</p> : <p>{need === 'git' ? 'Git' : 'Python'} is part of Apple’s free Command Line Tools, which aren’t on this Mac yet. Apple’s own installer will open and ask you before it downloads anything. It can take a while.</p>}</Modal>
+  const tex = need === 'tex', title = tex ? 'Photon needs LaTeX' : `Add ${item}?`
+  if (tex && !can) return <Modal title={title} foot={<button class="main" onClick={close}>Close</button>}><p>Install a TeX distribution such as TeX Live from tug.org/texlive, then reopen Photon.</p></Modal>
+  if (asked && s && (busy || s.finished || s.error)) return <Modal title={s.finished ? 'All set' : s.error ? 'It didn’t finish' : tex ? 'Installing LaTeX' : `Adding ${item ?? ''}`} foot={busy ? <><button class="left" onClick={() => void api('POST', '/api/setup', { cancel: true })}>Stop</button><button class="main" onClick={close}>Carry on in the background</button></> : s.error ? <><button onClick={close}>Close</button><button class="main" onClick={() => void go()}>Try again</button></> : <button class="main" onClick={close}>Done</button>}>
+    {busy ? <><p aria-live="polite">{setupLine(s)}</p><progress class="wide" {...(s.total ? { value: s.done, max: s.total } : {})} />{tex && <p class="hint">{s.step === 'Downloading' && s.total ? `${Math.round(s.done / 1e6)} of ${Math.round(s.total / 1e6)} MB. ` : ''}Keep Photon open. You can write while it installs, and the page appears when it’s ready.</p>}</> : s.error ? <p class="err">{s.error}</p> : <p>{s.finished}</p>}</Modal>
+  return <Modal title={title} foot={<><button onClick={close}>Not now</button><button class="main" onClick={() => void go()}>{tex ? 'Install LaTeX' : 'Add it'}</button></>}>
+    {tex ? <><p>LaTeX is the free program that turns your writing into a finished PDF. {me.value?.tex ? 'This downloads a fresh copy and replaces the one Photon installed.' : 'It isn’t on this Mac yet. Photon can install it for you.'}</p>
+      <ul class="plain"><li>About 300 MB to download, and 1 GB once installed</li><li>Usually 5 to 10 minutes, and you can write while it works</li><li>From TeX Live, the official source, with its signature checked</li><li>Kept in your own Library folder, so it needs no password</li></ul>
+      <p class="hint">Or install the full MacTeX yourself from <button class="txt" onClick={() => (window.photon ? void window.photon.openExternal('https://tug.org/mactex') : window.open('https://tug.org/mactex'))}>tug.org/mactex</button>. It has everything, and takes several GB.</p></>
+      : <p>{need === 'module' ? <>Your script uses <b>{item}</b>, which isn’t installed. Photon can add it from PyPI, Python’s official package site, to a folder of its own.</> : <>Your document uses <b>{item}</b>, which isn’t installed. Photon can add it, and any packages it relies on, from TeX Live, with the signature checked.</>}</p>}
+  </Modal>
 }

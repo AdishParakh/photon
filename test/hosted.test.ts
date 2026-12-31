@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import test, { after, before } from 'node:test'
 import { start } from './help.ts'
 let s: Awaited<ReturnType<typeof start>>
@@ -18,6 +20,9 @@ test('accounts need a code, and people only see their own projects', async () =>
   const p = (await ana.call('POST', '/api/projects', { name: 'Ours', template: 'ia-physics' })).json
   assert.equal((await ben.call('GET', `/api/p/${p.id}`)).status, 404)
   assert.equal((await ben.call('GET', '/api/projects')).json.length, 0)
+  fs.mkdirSync(path.dirname(s.app.coverPath(p.id)), { recursive: true }); fs.writeFileSync(s.app.coverPath(p.id), '%PDF-1.5')
+  assert.equal((await ana.call('GET', `/api/p/${p.id}/cover`)).status, 200); assert.ok((await ana.call('GET', '/api/projects')).json[0].cover)
+  for (const x of [ben, out]) assert.equal((await x.call('GET', `/api/p/${p.id}/cover`)).status, 404, 'someone else could see a page of it')
   assert.equal((await ana.call('POST', '/api/projects', { dir: '/etc' })).status, 400, 'a server must not open its own folders')
   assert.equal((await ana.call('POST', `/api/p/${p.id}/python`, { path: 'x.py' })).status, 403)
   assert.equal((await ana.call('PUT', '/api/settings', {})).status, 403)

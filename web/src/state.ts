@@ -5,7 +5,7 @@ import type { DocIndex } from '../../server/intel'
 import type { TreeFile } from '../../server/project'
 
 export type { BuildInfo, DocIndex, TreeFile }
-export interface Me { mode: 'desktop' | 'hosted'; who?: { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean }; firstRun: boolean; settings?: Partial<Settings>; home?: string; tex: boolean }
+export interface Me { mode: 'desktop' | 'hosted'; who?: { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean }; firstRun: boolean; canInstall?: boolean; ownTex?: boolean; settings?: Partial<Settings>; home?: string; tex: boolean }
 export interface ProjectInfo {
   id: string; name: string; role: 'owner' | 'edit' | 'view'; tree: TreeFile[]; truncated: boolean; dictionary: string[]; dir?: string; python?: string[]
   people: { id: string; name: string; role: string }[]; remote?: { url: string; state?: string; note?: string }
@@ -36,7 +36,7 @@ export const panel = signal<'problems' | 'python' | ''>('')
 export const dialog = signal<{ name: string; [k: string]: any } | undefined>()
 export const cursor = signal({ line: 1, col: 1, selected: 0 })
 export const context = signal<{ kind: 'table' | 'figure' | 'equation'; from: number; to: number } | undefined>()
-export const pyOut = signal<{ running: boolean; path?: string; lines: string; status?: string }>({ running: false, lines: '' })
+export const pyOut = signal<{ running: boolean; path?: string; lines: string; status?: string; lack?: string }>({ running: false, lines: '' })
 export const spellCount = signal(0)
 export const canEdit = computed(() => project.value?.role !== 'view')
 export const isLocal = computed(() => me.value?.who?.kind === 'local')

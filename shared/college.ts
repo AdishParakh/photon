@@ -1,8 +1,8 @@
 // Documents for applying to college, and for the first year once you're there.
-export interface More { id: string; name: string; group: string; about: string; words?: number; least?: number; characters?: number; rules: string[]; make: (name: string) => Record<string, string> }
+export interface More { id: string; name: string; group: string; about: string; words?: number; least?: number; characters?: number; rules: string[]; options?: [label: string, list: [id: string, name: string][]]; takes?: boolean; make: (name: string, option?: string) => Record<string, string> }
 const r = String.raw
-const safe = (s: string) => s.replace(/([&%$#_{}])/g, '\\$1')
-const HINT = r`\newcommand{\hint}[1]{{\color{gray}\itshape #1}}`
+export const safe = (s: string) => s.replace(/([&%$#_{}])/g, '\\$1')
+export const HINT = r`\newcommand{\hint}[1]{{\color{gray}\itshape #1}}`
 const essay = (id: string, title: string, about: string, hint: string, first = '') => `% !Photon template = ${id}
 \\documentclass[a4paper, 12pt]{article}
 \\usepackage[T1]{fontenc}
@@ -34,7 +34,7 @@ ${extra}
 ${HINT}
 %TC:macro \\hint [ignore]
 `
-const BIB = r`@book{example2020,
+export const BIB = r`@book{example2020,
   author    = {Lastname, Firstname},
   title     = {Replace This With a Real Source},
   publisher = {Publisher},
@@ -43,7 +43,7 @@ const BIB = r`@book{example2020,
 `
 const PIQ = ['Leadership', 'Creativity', 'Talent or skill', 'A subject that inspires you']
 
-export const MORE: More[] = [
+export const COLLEGE: More[] = [
   { id: 'cv', name: 'CV or résumé', group: 'Applying', about: 'One page, easy for people and hiring software to read', rules: ['Keep it to one page.', 'Start each point with what you did, then what came of it. Use numbers where you have them.', 'Leave out your photo, age and full address unless you’re asked for them.'], make: () => ({ 'main.tex': r`% !Photon template = cv
 \documentclass[a4paper, 11pt]{article}
 \usepackage[T1]{fontenc}
@@ -65,10 +65,10 @@ export const MORE: More[] = [
 \href{mailto:you@example.com}{you@example.com} \quad City, Country \quad \href{https://example.com}{example.com}
 
 \section{Education}
-\entry{IB Diploma}{2025 to 2027}{School name}{City}
+\entry{School diploma or degree}{2025 to 2027}{School name}{City}
 \begin{itemize}
-  \item Higher level: Physics, Mathematics, Economics. Predicted 40 out of 45.
-  \item Extended essay in physics: one line on what you found.
+  \item Main subjects, and your grades so far.
+  \item A project you're proud of: one line on what you found.
 \end{itemize}
 
 \section{Projects and research}
@@ -349,4 +349,3 @@ ${HINT}
 \end{document}
 ` }) },
 ]
-export const findMore = (id?: string) => MORE.find((m) => m.id === id)

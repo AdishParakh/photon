@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fromCsl, lookup, outside, page } from '../server/lookup.ts'
 import { checkDoc } from '../shared/check.ts'
-import { MORE } from '../shared/college.ts'
+import { fill, MORE } from '../shared/templates.ts'
 import { equation, fit, gradients, graphTex, parseData, plusMinus, readGraph, show, type Graph } from '../shared/fit.ts'
-import { findTemplate, files, TEMPLATES } from '../shared/ib.ts'
+import { FAMILIES, findTemplate, files, TEMPLATES } from '../shared/ib.ts'
 import { bodyOf, countWords, paragraphs, toText } from '../shared/text.ts'
 
 const near = (a: number, b: number, e = 1e-6) => assert.ok(Math.abs(a - b) <= e * Math.max(1, Math.abs(b)), `${a} is not ${b}`)
@@ -85,10 +85,20 @@ As shown \cite{good, braced}.
   const ok = checkDoc({ files: { 'main.tex': '\\documentclass{article}\n\\begin{document}\n\\section{One}\nAll is well in Table~\\ref{tab:a}.\n\\begin{table}\\caption{A}\\label{tab:a}\\end{table}\n\\end{document}' }, order: [], root: 'main.tex', bib: {}, words: { text: 6, headers: 1 }, problems: [] })
   assert.deepEqual(ok.findings.map((f) => f.text.slice(0, 19)), ['Photon doesn’t know'])
 })
+test('every IB template is on exactly one card, and imports land in the templates that take them', () => {
+  assert.deepEqual(FAMILIES.flatMap((f) => f.ids).sort(), TEMPLATES.map((t) => t.id).sort())
+  for (const f of FAMILIES) for (const id of f.ids) assert.equal(findTemplate(id)!.kind, f.kind)
+  for (const m of MORE) {
+    for (const [o] of m.options?.[1] ?? [['']]) { const f = m.make('A & B', o), t = Object.values(f).join('\n'); assert.ok((f['main.tex'] ?? Object.values(f)[0]).startsWith(`% !Photon template = ${m.id}\n`), m.id); assert.ok(!/(?<!@if)undefined|\$\{|\[object/.test(t), `${m.id} ${o} has a hole in it`) }
+    if (!m.takes) continue
+    const t = fill(m, 'X', undefined, { title: 'Mine $1', body: '\\section{Own}\nWords $& kept.' })['main.tex']
+    assert.ok(t.includes('\\title{Mine $1}') && t.includes('Words $& kept.') && t.trimEnd().endsWith('\\end{document}') && (t.match(/\\section\{/g) ?? []).length === 1, m.id)
+  }
+})
 test('fresh templates are flagged as unfinished, and college ones exist once', () => {
   for (const t of TEMPLATES) { const f = files(t, 'W', 'ib'), root = `${t.docs[0].file}.tex`; assert.ok(checkDoc({ files: f, order: [root], root, template: t.id, bib: {}, problems: [] }).findings.some((x) => /grey template note/.test(x.text)), t.id) }
   assert.equal(new Set([...MORE, ...TEMPLATES].map((m) => m.id)).size, MORE.length + TEMPLATES.length)
-  for (const m of MORE) for (const [k, v] of Object.entries(m.make('A & B'))) if (k.endsWith('.tex')) assert.ok(v.startsWith(`% !Photon template = ${m.id}\n`), k)
+  for (const m of MORE) for (const [k, v] of Object.entries(m.make('A & B'))) if (v.includes('\\documentclass')) assert.ok(v.startsWith(`% !Photon template = ${m.id}\n`), k)
   assert.equal(findTemplate('ee-reflection')?.docs[0].limit, 500)
 })
 test('looking up sources reads records properly and never reaches private addresses', async () => {

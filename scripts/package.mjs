@@ -3,7 +3,7 @@ import { packager } from '@electron/packager'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 const [out] = await packager({
-  dir: '.', out: 'dist/app', name: 'Photon', platform: process.platform, arch: process.arch, overwrite: true, prune: false, asar: true, icon: 'desktop/icon',
+  dir: '.', out: process.argv[2] ?? 'dist/app', name: 'Photon', platform: process.platform, arch: process.arch, overwrite: true, prune: false, asar: true, icon: 'desktop/icon',
   appBundleId: 'io.github.adishparakh.photon', appCategoryType: 'public.app-category.productivity', appCopyright: 'Copyright © 2026 Adish Parakh',
   // Everything is bundled already, so only the built files go in.
   ignore: (p) => p !== '' && !/^\/(package\.json|LICENSE|dist($|\/(web|desktop)($|\/)))/.test(p),

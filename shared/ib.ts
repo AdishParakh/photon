@@ -262,6 +262,23 @@ def example(values):
   essay('hl-essay-literature', 'HL essay: literature'), essay('hl-essay-lang-lit', 'HL essay: language and literature'),
 ]
 
+/** Subjects whose documents are laid out the same way share one card. The subject still sets the title page, limits and rules. */
+export interface Family { kind: Template['kind']; name: string; group: string; ids: string[] }
+const JOINED: Family[] = [
+  { kind: 'ia', name: 'Science', group: 'Sciences and maths', ids: ['ia-biology', 'ia-chemistry', 'ia-physics', 'ia-sehs'] },
+  { kind: 'ia', name: 'Mathematics', group: 'Sciences and maths', ids: ['ia-maths-aa', 'ia-maths-ai'] },
+  { kind: 'ia', name: 'History', group: 'Individuals and societies', ids: ['ia-history', 'ia-history-2028'] },
+  { kind: 'ia', name: 'Social and cultural anthropology', group: 'Individuals and societies', ids: ['ia-anthropology-sl', 'ia-anthropology-hl'] },
+  { kind: 'ee', name: 'Science and technology', group: 'By type', ids: ['ee-biology', 'ee-chemistry', 'ee-physics', 'ee-computer-science', 'ee-design-technology', 'ee-sehs', 'ee-ess'] },
+  { kind: 'ee', name: 'Mathematics', group: 'By type', ids: ['ee-maths'] },
+  { kind: 'ee', name: 'Humanities and social sciences', group: 'By type', ids: ['ee-economics', 'ee-business', 'ee-history', 'ee-geography', 'ee-psychology', 'ee-philosophy', 'ee-global-politics', 'ee-digital-society', 'ee-anthropology', 'ee-world-religions', 'ee-interdisciplinary'] },
+  { kind: 'ee', name: 'Languages', group: 'By type', ids: ['ee-language-a', 'ee-language-b'] },
+  { kind: 'ee', name: 'The arts', group: 'By type', ids: ['ee-visual-arts', 'ee-music', 'ee-theatre', 'ee-film', 'ee-dance'] },
+  { kind: 'core', name: 'HL essay', group: 'Core and language', ids: ['hl-essay-literature', 'hl-essay-lang-lit'] },
+]
+export const FAMILIES: Family[] = [...JOINED, ...TEMPLATES.filter((t) => !JOINED.some((f) => f.ids.includes(t.id))).map((t) => ({ kind: t.kind, name: t.subject, group: t.group === 'Sciences' ? 'Sciences and maths' : t.group, ids: [t.id] }))]
+export const familyOf = (id: string) => FAMILIES.find((f) => f.ids.includes(id))
+
 export const findTemplate = (id?: string) => TEMPLATES.find((t) => t.id === id)
 export const docFor = (t: Template, root: string) => t.docs.find((d) => root.replace(/^.*\//, '') === `${d.file}.tex`) ?? t.docs[0]
 

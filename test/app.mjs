@@ -18,9 +18,10 @@ const reachable = async (where) => assert.deepEqual(await page.evaluate(() => {
 let failed = false
 try {
   await reachable('start screen'); await page.getByText('Bring in a Google Doc').click(); await page.waitForTimeout(200); await reachable('Google Doc dialog'); await page.keyboard.press('Escape')
-  await page.getByText('New document').click(); await page.waitForTimeout(200); await reachable('new document dialog'); await btn('College').click(); await page.locator('.picks button', { hasText: 'Lab report' }).click()
+  await page.getByText('New document').click(); await page.waitForTimeout(200); await reachable('new document dialog'); await btn('Study').click(); await page.locator('.picks button', { hasText: 'Lab report' }).click()
   assert.ok(await page.locator('.picks').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), 'the template list scrolls sideways')
   await btn('Create').click(); await page.waitForSelector('.page canvas', { timeout: 60000 }); await settled(60000); done('a new document builds'); await reachable('project')
+  await page.waitForTimeout(2000); const here = await page.evaluate(() => location.hash); await page.evaluate(() => { location.hash = '/' }); await page.waitForSelector('.shelf .cover img', { timeout: 15000 }); await reachable('start screen with documents'); await page.locator('.doc').first().click(); await page.waitForSelector('.page canvas', { timeout: 60000 }); assert.equal(await page.evaluate(() => location.hash), here); await settled(60000); done('the start screen shows its first page, and opens it')
 
   await page.evaluate(() => { for (const b of document.querySelectorAll('.ribbon button, .files button')) b.dataset.same = '1' }); await page.locator('.monaco-editor').first().click({ position: { x: 300, y: 300 } }); await page.keyboard.press('Meta+ArrowDown'); await page.keyboard.type(' '); await page.waitForTimeout(1500); await settled(60000)
   assert.equal(await page.locator('.ribbon .big:not([data-same]), .ribbon .small:not([data-same]), .files button:not([data-same])').count(), 0, 'buttons were replaced during an update'); done('buttons stay put while the page updates')

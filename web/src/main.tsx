@@ -1,5 +1,5 @@
-import { findMore } from '../../shared/college'
-import { copyPlain, readAloud, reading, stopReading } from './tools'
+import { findMore } from '../../shared/templates'
+import { copyPlain, lacking, readAloud, reading, setup, setupLine, stopReading, watchSetup } from './tools'
 import { effect, signal } from "@preact/signals"
 import { render } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
@@ -7,6 +7,7 @@ import { api, q } from './api'
 import { colourOf, closeTab, docs, editor, go, jump, openDoc, onEdit, remoteCursors, renamed, setEditor, takeLine } from './docs'
 import { docFor, findTemplate } from '../../shared/ib'
 import { counted, Dialogs, Modal } from './dialogs'
+import { Home } from './home'
 import { Icon } from './icons'
 import { comment, heading, list, styleOf, surrounding, wrap } from './insert'
 import { hovers, problems } from './latex'
@@ -65,7 +66,7 @@ function connect(id: string) {
     else if (m.type === 'py') {
       if (m.event === 'start') { pyOut.value = { running: true, path: m.path, lines: '' }; panel.value = 'python' }
       else if (m.event === 'out') pyOut.value = { ...pyOut.value, lines: (pyOut.value.lines + m.text).slice(-200_000) }
-      else pyOut.value = { ...pyOut.value, running: false, status: m.killed ? 'Stopped' : m.code === 0 ? `Finished in ${(m.ms / 1000).toFixed(1)}s` : `Failed${m.error ? `: ${m.error}` : ''}` }
+      else pyOut.value = { ...pyOut.value, running: false, lack: m.lack, status: m.killed ? 'Stopped' : m.code === 0 ? `Finished in ${(m.ms / 1000).toFixed(1)}s` : `Failed${m.error ? `: ${m.error}` : ''}` }
     }
   }
 }
@@ -146,12 +147,15 @@ function Page() {
     <div class="pbar"><span>{at[1] ? `Page ${at[0]} of ${at[1]}` : ''}</span><i />
       <button class="icon" title="Smaller" aria-label="Zoom out" onClick={() => view?.setZoom(view.scale / 1.15)}>−</button><button class="txt" onClick={() => view?.setZoom('fit')}>Fit</button><button class="icon" title="Larger" aria-label="Zoom in" onClick={() => view?.setZoom(view.scale * 1.15)}>+</button>
       <a class="btn" href={pub.value ? P('/pdf') + q({ root: root.value, download: 1 }) : undefined} aria-disabled={!pub.value}><Icon n="down" s={15} /> PDF</a></div>
-    {errs.length > 0 && <button class="held" onClick={() => { const d = errs[0]; go(d.file, d.line) }}><b>{b!.held ? 'Showing the last good page.' : 'Something needs fixing.'}</b> {base(errs[0].file)} line {errs[0].line}: {errs[0].message}</button>}
+    {errs.length > 0 && lacking(errs[0].message) ? <button class="held" onClick={() => need('package', lacking(errs[0].message))}><b>{lacking(errs[0].message)} isn’t installed.</b> Click here and Photon can add it.</button> : errs.length > 0 && <button class="held" onClick={() => { const d = errs[0]; go(d.file, d.line) }}><b>{b!.held ? 'Showing the last good page.' : 'Something needs fixing.'}</b> {base(errs[0].file)} line {errs[0].line}: {errs[0].message}</button>}
     <div class="pdf" ref={el} tabIndex={0} aria-label="PDF preview" />
-    {!pub.value && <div class="empty over"><p>{!root.value ? 'Open a .tex file to see its page here.' : !me.value?.tex ? 'LaTeX isn’t installed on this computer. Install MacTeX from tug.org/mactex, then reopen Photon.' : b && !b.hasPdf ? 'LaTeX couldn’t make a page yet. Check the problems below.' : 'Building the page for the first time…'}</p></div>}
+    {!pub.value && <div class="empty over"><p>{!root.value ? 'Open a .tex file to see its page here.' : !me.value?.tex ? <NeedTex /> : b && !b.hasPdf ? 'LaTeX couldn’t make a page yet. Check the problems below.' : 'Building the page for the first time…'}</p></div>}
     <div class="dock" ref={dock} hidden />
   </section>
 }
+
+const need = (what: string, item?: string) => { dialog.value = { name: 'setup', need: what, item } }
+const NeedTex = ({ home }: { home?: boolean }) => setup.value?.running ? <>{setup.value.what === 'tex' ? 'Installing LaTeX. ' : ''}{setupLine(setup.value)}</> : me.value?.canInstall ? <>{home ? 'Photon needs LaTeX to turn your writing into a PDF, and it isn’t on this Mac yet.' : 'Your page will appear here once LaTeX is installed.'}<br /><button class="btn" onClick={() => need('tex')}>Install LaTeX</button></> : <>LaTeX isn’t installed on this computer, so there’s no page to show.</>
 
 // ---------- ribbon ----------
 // These live outside Ribbon. Made inside it, every button would be replaced on each update, and a press that was under way would be lost.
@@ -167,7 +171,7 @@ function Ribbon() {
       <div class="set"><Small n="Bold (⌘B)" f={() => wrap('textbf')}><b>B</b></Small><Small n="Italic (⌘I)" f={() => wrap('textit')}><i>I</i></Small><Small n="Underline (⌘U)" f={() => wrap('underline')}><u>U</u></Small><Small n="Bullet list" f={() => list('itemize')}><Icon n="ul" /></Small><Small n="Numbered list" f={() => list('enumerate')}><Icon n="ol" /></Small><Small n="Turn into a comment, or back (⌘/)" f={comment}><span class="pct">%</span></Small></div></div>
     <div class="grp"><Big n="Equation" i="eq" k="⌘E" f={() => open('equation')} /><Big n="Symbol" i="sym" f={() => open('symbol', { math: inMath() })} /><Big n="Figure" i="figure" f={() => open('figure')} /><Big n="Table" i="table" f={() => open('table')} /><Big n="Graph" i="graph" f={() => open('graph')} /></div>
     <div class="grp"><Big n="Refer to" i="ref" k="⌘⇧R" f={() => open('refer')} /><Big n="Cite" i="cite" k="⌘⇧C" f={() => open('cite')} /><Big n="Footnote" i="foot" f={() => { const s = editor!.getSelection()!; editor!.setPosition(s.getEndPosition()); wrap0('\\footnote{$1}$0') }} /><Big n="Link" i="link" f={() => open('ask', { title: 'Add a link', label: 'Web address', action: 'Add link', value: 'https://', ok: async (v: string) => { const { ensurePackage } = await import('./insert'); if (!/^https?:\/\/\S+\.\S+/.test(v)) throw new Error('Enter a full web address, starting with https://'); await ensurePackage('hyperref', '\\usepackage[hidelinks]{hyperref}'); dialog.value = undefined; wrap0(`\\\\href{${v.replace(/([%#])/g, '\\\\$1')}}{\${1:link text}}$0`) } })} /></div>
-    <div class="grp"><button class="big" disabled={!root.value || !canEdit.value} title="Give this document the layout of a subject’s IA or EE" onClick={() => open('format')}><Icon n="files" s={20} /><span>IA or EE format</span></button><button class="big" disabled={!root.value} title="Look for anything to fix before you hand it in" onClick={() => open('check')}><Icon n="check" s={20} /><span>Check</span></button></div>
+    <div class="grp">{findTemplate(build.value?.template) && <button class="big" disabled={!root.value || !canEdit.value} title="Give this document the layout of a subject’s IA or EE" onClick={() => open('format')}><Icon n="files" s={20} /><span>IB format</span></button>}<button class="big" disabled={!root.value} title="Look for anything to fix before you hand it in" onClick={() => open('check')}><Icon n="check" s={20} /><span>Check</span></button></div>
     {c && !ro && <div class="grp ctx"><button class="btn" onMouseDown={(e) => e.preventDefault()} onClick={() => open(c.kind, { edit: { from: c.from, to: c.to } })}><Icon n="edit" s={15} /> Edit this {c.kind}</button></div>}
     {active.value?.endsWith('.py') && project.value?.python && <div class="grp ctx"><button class="btn" onClick={() => (pyOut.value.running ? void api('POST', P('/python'), { stop: true }) : void runPython(active.value!))}><Icon n={pyOut.value.running ? 'stop' : 'play'} s={14} /> {pyOut.value.running ? 'Stop' : 'Run this script'}</button></div>}
   </div>
@@ -179,18 +183,19 @@ function Panel() {
   useEffect(() => { pre.current?.scrollTo({ top: 1e9 }) }, [py.lines])
   if (!panel.value) return null
   return <section class="panel" aria-label={panel.value === 'problems' ? 'Problems' : 'Python output'}><div class="ptabs"><button class={panel.value === 'problems' ? 'on' : ''} onClick={() => { panel.value = 'problems' }}>Problems{list.length ? ` (${list.length})` : ''}</button>{project.value?.python && <button class={panel.value === 'python' ? 'on' : ''} onClick={() => { panel.value = 'python' }}>Python</button>}<i />{panel.value === 'python' && py.running && <button onClick={() => void api('POST', P('/python'), { stop: true })}>Stop</button>}<button class="icon" aria-label="Close panel" onClick={() => { panel.value = '' }}><Icon n="x" s={14} /></button></div>
-    {panel.value === 'problems' ? <div class="probs">{list.map((d) => <button onClick={() => go(d.file, d.line)}><i class={d.severity} /><span>{d.message}</span><small>{base(d.file)}:{d.line}</small></button>)}{!list.length && <p class="hint pad">No problems. The document builds cleanly.</p>}</div>
-      : <pre ref={pre}>{py.path ? `▶ ${py.path}\n` : 'Open a .py file and press “Run this script”. If it makes a figure or table your document uses, the page updates by itself.'}{py.lines}{py.status && !py.running ? `\n${py.status}` : ''}</pre>}</section>
+    {panel.value === 'problems' ? <div class="probs">{list.map((d) => <div class="prob"><button onClick={() => go(d.file, d.line)}><i class={d.severity} /><span>{d.message}</span><small>{base(d.file)}:{d.line}</small></button>{lacking(d.message) && <button class="btn" onClick={() => need('package', lacking(d.message))}>Install it</button>}</div>)}{!list.length && <p class="hint pad">No problems. The document builds cleanly.</p>}</div>
+      : <>{py.lack && me.value?.canInstall && <p class="pad">Your script needs <b>{py.lack}</b>. <button class="btn" onClick={() => need('module', py.lack)}>Install it</button></p>}<pre ref={pre}>{py.path ? `▶ ${py.path}\n` : 'Open a .py file and press “Run this script”. If it makes a figure or table your document uses, the page updates by itself.'}{py.lines}{py.status && !py.running ? `\n${py.status}` : ''}</pre></>}</section>
 }
 
 function Status() {
   const b = build.value, e = b?.diagnostics.filter((d) => d.severity === 'error').length ?? 0, w = (b?.diagnostics.length ?? 0) - e, p = project.value!, c = cursor.value
   const r = p.remote, o = p.overleaf, t = findTemplate(b?.template), d = t && b && docFor(t, b.root), n = t && b ? counted(b, t) : 0, lim = findMore(b?.template)?.words
-  return <footer class="status"><button onClick={() => { panel.value = panel.value === 'problems' ? '' : 'problems' }}><i class={`lamp ${e ? 'bad' : building.value ? 'busy' : b ? 'good' : ''}`} />{e ? `${e} error${e > 1 ? 's' : ''}` : b ? 'No errors' : 'Not built yet'}{w ? `, ${w} warning${w > 1 ? 's' : ''}` : ''}</button>
-    {b && <span title="How long the last build took">{(b.ms / 1000).toFixed(1)}s</span>}
+  return <footer class="status"><button onClick={() => { panel.value = panel.value === 'problems' ? '' : 'problems' }}><i class={`lamp ${e ? 'bad' : building.value ? 'busy' : b && me.value?.tex ? 'good' : ''}`} />{e ? `${e} error${e > 1 ? 's' : ''}` : !me.value?.tex ? 'No LaTeX yet' : b ? 'No errors' : 'Not built yet'}{w ? `, ${w} warning${w > 1 ? 's' : ''}` : ''}</button>
+    {b && me.value?.tex && <span title="How long the last build took">{(b.ms / 1000).toFixed(1)}s</span>}
     {t && b ? <button class={d?.limit && n > d.limit ? 'bad' : ''} title="How it’s marked, and what counts" onClick={() => open('rules')}>{t.pages ? `${b.pages} of ${t.pages[0]} to ${t.pages[1]} pages` : !b.words ? 'Counting words…' : `${n.toLocaleString()}${d?.limit ? ` of ${d.limit.toLocaleString()}` : ''} words`}</button>: lim && b?.words ? <button class={b.words.text > lim ? 'bad' : ''} title="Check before handing in" onClick={() => open('check')}>{`${b.words.text.toLocaleString()} of ${lim.toLocaleString()} words`}</button> : b?.words && <span title={`Headings: ${b.words.headers}. Captions and notes: ${b.words.other}.`}>{b.words.text.toLocaleString()} words</span>}
     {c.selected > 0 && <span>{c.selected} selected</span>}
     {spellCount.value > 0 && <span>{spellCount.value} spelling</span>}
+    {setup.value?.running && <button onClick={() => need(setup.value!.what === 'tex' ? 'tex' : 'package')}>{setupLine(setup.value)}</button>}
     {reading.value && <button onClick={stopReading}>Stop reading</button>}
     <i class="gap" />
     {!S.online.value && <span class="warn">Reconnecting…</span>}
@@ -220,7 +225,7 @@ function Workspace() {
       <div class="people">{others.slice(0, 6).map((x) => <span title={`${x.name}${x.role === 'view' ? ' (viewing)' : ''}`} style={{ background: colourOf(x.id) }}>{x.name.slice(0, 1).toUpperCase()}</span>)}</div>
       <button class="btn" onClick={() => open('share')}><Icon n="share" s={15} /> Share</button>
       <div class="more" ref={menuBox}><button class="btn" aria-expanded={more[0]} onClick={() => more[1](!more[0])}>More</button>{more[0] && <div class="menu" onClick={() => more[1](false)}>
-        {isLocal.value && <button onClick={() => open('overleaf')}>Sync with Overleaf</button>}<button disabled={!active.value} onClick={() => open('history')}>History of this file</button><button onClick={() => void editor?.getAction('editor.action.formatDocument')?.run()}>Tidy the code</button><button onClick={() => void copyPlain()}>Copy as plain text</button><button onClick={readAloud}>Read aloud from the cursor</button><button onClick={() => void rebuild()}>Rebuild from scratch</button><button onClick={() => window.open(P('/zip'))}>Download everything (.zip)</button><button onClick={() => open('keys')}>Keyboard shortcuts</button></div>}</div></header>
+        {isLocal.value && <button onClick={() => open('overleaf')}>Sync with Overleaf</button>}{!findTemplate(build.value?.template) && <button disabled={!root.value || !canEdit.value} onClick={() => open('format')}>Format as IB work</button>}<button disabled={!active.value} onClick={() => open('history')}>History of this file</button><button onClick={() => void editor?.getAction('editor.action.formatDocument')?.run()}>Tidy the code</button><button onClick={() => void copyPlain()}>Copy as plain text</button><button onClick={readAloud}>Read aloud from the cursor</button><button onClick={() => void rebuild()}>Rebuild from scratch</button><button onClick={() => window.open(P('/zip'))}>Download everything (.zip)</button><button onClick={() => open('keys')}>Keyboard shortcuts</button></div>}</div></header>
     <Ribbon />
     <main class="mainrow" style={{ '--side': `${side.value ? settings.value.side : 0}px` } as any}><Side />{side.value && <div class="grip" onPointerDown={drag('side')} role="separator" aria-orientation="vertical" aria-label="Resize side panel" />}
       <div class="split" style={{ '--l': `${settings.value.split}%` } as any}><section class="left" aria-label="Editor"><div class="tabs" role="tablist">{tabs.value.map((t) => <div class={t === active.value ? 'tab on' : 'tab'}><button role="tab" aria-selected={t === active.value} title={t} onClick={() => { active.value = t }} onAuxClick={(e) => { if (e.button === 1) closeTab(t) }}>{base(t)}</button><button class="x" aria-label={`Close ${base(t)}`} onClick={() => closeTab(t)}>×</button></div>)}</div><Editor /><Panel /></section>
@@ -230,25 +235,6 @@ function Workspace() {
 }
 
 // ---------- outside a project ----------
-function Home() {
-  const [list, setList] = useState<any[]>(), local = isLocal.value, m = me.value!, [code, setCode] = useState('')
-  const load = () => api('GET', '/api/projects').then(setList, () => setList([]))
-  useEffect(() => { void load() }, [])
-  const openDir = async () => {
-    const dir = window.photon ? await window.photon.pickFolder() : undefined
-    const add = (d: string) => api('POST', '/api/projects', { dir: d }).then((p) => { location.hash = `/p/${p.id}` })
-    if (dir) await attempt(add(dir)); else if (!window.photon) open('ask', { title: 'Open a folder', label: 'Folder path', action: 'Open', value: '~/Documents/', ok: add })
-  }
-  const create = (empty = false) => open('ask', { title: empty ? 'New empty project' : 'New document', label: 'Name', action: 'Create', hint: empty ? 'For sending files up from the Photon app.' : local ? 'It’s saved in Documents, in a folder called Photon Documents.' : undefined, ok: async (name: string) => { const p = await api('POST', '/api/projects', { name, empty }); location.hash = `/p/${p.id}` } })
-  const join = () => open('ask', { title: 'Join a friend’s project', label: 'Share link', action: 'Join', hint: local ? 'It becomes a folder on your computer that stays in step, even after working offline.' : undefined, ok: async (link: string) => { if (local) { const p = await api('POST', '/api/join-remote', { link }); location.hash = `/p/${p.id}` } else location.href = link } })
-  return <div class="home"><div class="hin">
-    <header><img src="/icon.svg" alt="" width="52" height="52" /><div><h1>Photon</h1><p>LaTeX that keeps up with you.</p></div><i class="gap" />{m.who?.kind === 'user' && <button class="txt" onClick={() => void api('POST', '/api/logout').then(() => location.reload())}>Sign out {m.who.name}</button>}</header>
-    <div class="acts">{local && <button onClick={() => void openDir()}><Icon n="folder" s={22} /><b>Open a folder</b><span>Any LaTeX project on this computer</span></button>}<button onClick={() => open('new')}><Icon n="plus" s={22} /><b>New document</b><span>IA, EE and college templates, or a blank page</span></button><button onClick={() => open('new', { bring: true })}><Icon n="down" s={22} /><b>Bring in a Google Doc</b><span>Or a Word file, equations included</span></button><button onClick={join}><Icon n="share" s={22} /><b>Join a friend</b><span>Paste a share link</span></button><button onClick={() => void startCourse()}><Icon n="learn" s={22} /><b>Learn the basics</b><span>Ten short hands-on lessons</span></button></div>
-    {!m.tex && <p class="err">LaTeX isn’t installed on this computer, so pages can’t be built yet. Install MacTeX from tug.org/mactex, then reopen Photon.</p>}
-    {!local && <p class="hint"><button class="txt" onClick={() => create(true)}>New empty project</button> for sending files up from the app.{m.who?.admin && <> <button class="txt" onClick={() => void attempt(api('POST', '/api/codes').then((r) => setCode(r.code)))}>Create a sign-up code</button> for a friend.</>}{code && <> Code: <code>{code}</code> (works once)</>}</p>}
-    {!!list?.length && <><h2>Recent</h2><div class="recents">{list.map((p) => <div><button disabled={p.missing} onClick={() => { location.hash = `/p/${p.id}` }}><b>{p.name}</b><small>{p.missing ? 'Folder not found: ' : ''}{p.dir?.replace(m.home, '~') ?? (p.role === 'owner' ? 'Yours' : 'Shared with you')}</small></button>{p.remote && <span class="tag">Shared folder</span>}{p.overleaf && <span class="tag">Overleaf</span>}{(local || p.role === 'owner') && <button class="icon" title="Remove from this list. The files stay where they are." aria-label={`Remove ${p.name} from the list`} onClick={() => open('confirm', { title: `Remove “${p.name}” from the list?`, text: 'The files stay where they are. Any share links for it stop working.', action: 'Remove', ok: () => api('POST', `/api/p/${p.id}/forget`).then(load) })}><Icon n="x" s={14} /></button>}</div>)}</div></>}
-  </div></div>
-}
 function Gate({ token }: { token?: string }) {
   const m = me.value!, [f, setF] = useState<Record<string, string>>({}), [mode, setMode] = useState(m.firstRun ? 'signup' : 'login'), [inv, setInv] = useState<any>(), [err, setErr] = useState('')
   useEffect(() => { if (token) api('GET', `/api/invite/${token}`).then(setInv, (e) => setErr(e.message)) }, [token])
@@ -282,7 +268,7 @@ function App() {
   const r = route.value, id = /^\/p\/([\w-]+)/.exec(r)?.[1], token = /^\/j\/([\w-]+)/.exec(location.pathname)?.[1]
   useEffect(() => { if (id && me.value?.who) void enter(id); else leave() }, [id])
   useEffect(() => { document.title = project.value ? `${project.value.name} · Photon` : 'Photon' }, [project.value?.name])
-  return <>{(!id || !project.value) && <div class="dragbar" />}{token || !me.value?.who ? <Gate token={token} /> : me.value.who.kind === 'guest' && !id ? <div class="home"><div class="gate"><h1>You’re signed in as a guest</h1><p>Open your share link again to get back to the project.</p></div></div> : !id ? <Home /> : project.value ? <Workspace key={project.value.id} /> : <div class="empty"><p>Opening…</p></div>}<Dialogs /><Preview /><div class="toasts" role="status">{toasts.value.map((t) => <div class={t.kind} key={t.id}>{t.text}</div>)}</div></>
+  return <>{(!id || !project.value) && <div class="dragbar" />}{token || !me.value?.who ? <Gate token={token} /> : me.value.who.kind === 'guest' && !id ? <div class="home"><div class="gate"><h1>You’re signed in as a guest</h1><p>Open your share link again to get back to the project.</p></div></div> : !id ? <Home need={<NeedTex home />} /> : project.value ? <Workspace key={project.value.id} /> : <div class="empty"><p>Opening…</p></div>}<Dialogs /><Preview /><div class="toasts" role="status">{toasts.value.map((t) => <div class={t.kind} key={t.id}>{t.text}</div>)}</div></>
 }
 const commands: Record<string, () => void> = { undo: () => (document.activeElement?.closest('.monaco-editor') ? docs.get(active.value ?? '')?.undo.undo() : document.execCommand('undo')), redo: () => (document.activeElement?.closest('.monaco-editor') ? docs.get(active.value ?? '')?.undo.redo() : document.execCommand('redo')), settings: () => open('settings'), keys: () => open('keys'), home: () => { location.hash = '/' }, closeTab: () => { if (active.value) closeTab(active.value) } }
 commands.learn = () => void startCourse()
@@ -305,6 +291,9 @@ addEventListener('photon:show', (e) => { const d = (e as CustomEvent).detail; vo
 addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault())
 me.value = await api('GET', '/api/me').catch(() => ({ mode: 'hosted', firstRun: false, tex: true }) as S.Me)
 if (me.value?.settings && Object.keys(me.value.settings).length) settings.value = { ...settings.value, ...me.value.settings }
+addEventListener('photon:need', (e) => { const n = (e as CustomEvent).detail; if (isLocal.value && me.value?.canInstall) need(n === 'xelatex' ? 'package' : n, n === 'xelatex' ? n : undefined) })
+// Pick up an install that's still going, or offer one the first time.
+if (me.value?.canInstall) { void watchSetup(); if (!me.value.tex) need('tex') }
 render(<App />, document.getElementById('app')!)
 // Fetch the maths fonts now, so the first equation typed doesn't flash up blank.
 for (const f of document.fonts) if (/^"?KaTeX_(Main|Math|AMS|Size)/.test(f.family)) void f.load().catch(() => {})

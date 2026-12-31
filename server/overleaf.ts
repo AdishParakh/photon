@@ -29,7 +29,7 @@ export class Overleaf {
   }
   private async git(args: string[], input?: string) {
     const git = findTool('git')
-    if (!git) throw new HttpError(500, 'Git isn’t installed on this computer.')
+    if (!git) throw new HttpError(500, 'Git isn’t installed on this computer.', { need: 'git' })
     return run(git, ['-c', 'core.quotepath=off', '-c', 'user.name=Photon', '-c', 'user.email=photon@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
       cwd: this.repo, input, timeout: 90_000, env: { ...toolEnv(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', LC_ALL: 'C' },
     }).done

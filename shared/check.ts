@@ -1,6 +1,6 @@
 // Looks a document over before it's handed in.
 import { docFor, findTemplate } from './ib.ts'
-import { findMore } from './college.ts'
+import { findMore } from './templates.ts'
 import { countWords, group, toText, uncomment } from './text.ts'
 
 export interface Finding { level: 'fix' | 'look'; text: string; file?: string; line?: number }

@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { findTool, toolEnv } from './config.ts'
+import { findTool, texDir, toolEnv } from './config.ts'
 import { includes } from './intel.ts'
 import { isRc, type Project } from './project.ts'
 import { parseSynctex, type SyncMap } from './synctex.ts'
@@ -39,7 +39,7 @@ function sandboxed(project: string, cache: string, cmd: string, args: string[]):
   const home = os.homedir()
   const profile = `(version 1)(allow default)(deny network*)
 (deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/etc"))
-(allow file-read-data (subpath ${q(project)}) (subpath ${q(cache)}) (subpath ${q(home + '/Library/texlive')}) (subpath ${q(home + '/Library/texmf')}))
+(allow file-read-data (subpath ${q(project)}) (subpath ${q(cache)}) (subpath ${q(home + '/Library/texlive')}) (subpath ${q(texDir())}) (subpath ${q(home + '/Library/texmf')}))
 (deny file-write*)
 (allow file-write* (subpath ${q(project)}) (subpath ${q(cache)}) (literal "/dev/null") (literal "/dev/tty"))`
   return ['/usr/bin/sandbox-exec', ['-p', profile, cmd, ...args]]
@@ -111,6 +111,7 @@ export class Builder {
       await this.seed()
       do { this.again = false; await this.fast() } while (this.again)
     } catch (e) {
+      if (e instanceof HttpError && e.extra.need) { this.publish((this.last = { root: this.root, id: ++this.seq, ok: false, pages: 0, ms: 0, kind: 'fast', diagnostics: e.extra.need === 'tex' ? [] : [{ file: this.root, line: 1, severity: 'error', message: e.message }], hasPdf: false, held: false })); return }
       console.error('build failed', e)
     } finally { this.busy = false }
     // A page held back for an error gets its say first. A full run would only hit the same error, slowly.
@@ -126,7 +127,7 @@ export class Builder {
   private exec(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}): Running {
     const s = this.safety()
     const bin = findTool(cmd)
-    if (!bin) throw new HttpError(500, `${cmd} isn’t installed. Photon needs a TeX distribution such as MacTeX or TeX Live.`)
+    if (!bin) throw new HttpError(500, `${cmd === 'xelatex' || cmd === 'lualatex' ? cmd : 'LaTeX'} isn’t installed.`, { need: cmd === 'xelatex' ? 'xelatex' : 'tex' })
     const [c, a] = s.sandbox ? sandboxed(this.project.dir, this.cache, bin, args) : [bin, args]
     const env: NodeJS.ProcessEnv = { ...toolEnv(), ...opts.env }
     if (s.sandbox) {
@@ -278,7 +279,7 @@ export class Builder {
       if (stop) { this.fullWanted = true; return }
       this.full = start()
       r = await this.full.done
-      if (!r.killed && /cannot execute thin binary/.test(r.out)) { this.full = start(); r = await this.full.done } // another program was starting biber
+      if (!r.killed && /cannot execute thin binary|binary with lipo failed/.test(r.out)) { this.full = start(); r = await this.full.done } // another program was starting biber
     } finally { this.full = undefined; done() }
     if (r.killed && !r.timedOut) { this.fullWanted = true; return }
     const log = await this.log('full')

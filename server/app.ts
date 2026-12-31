@@ -1,7 +1,8 @@
 import { files, findTemplate, plain } from '../shared/ib.ts'
 import { checkDoc } from '../shared/check.ts'
-import { findMore } from '../shared/college.ts'
+import { fill, findMore } from '../shared/templates.ts'
 import { lookup } from './lookup.ts'
+import { Setup } from './setup.ts'
 import { fromDocx, googleDoc, type Imported } from './docx.ts'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -110,13 +111,21 @@ class Live {
     if (!b) {
       if (!/\.tex$/i.test(root) || !this.project.tree.some((f) => f.path === root)) throw new HttpError(404, 'That document isn’t in this project.')
       b = new Builder(this.project, root, this.app.config.cacheDir, () => this.app.safety(this.project),
-        (info) => { this.send({ type: 'build', info, pub: b!.publishedId }); this.indexCache.delete(root); if (info.ok) void this.copyPdf(b!, info) },
+        (info) => { this.send({ type: 'build', info, pub: b!.publishedId }); this.indexCache.delete(root); if (info.hasPdf && !info.held) { this.covered = b; this.cover() } if (info.ok) void this.copyPdf(b!, info) },
         (id) => this.send({ type: 'building', root, id }))
       this.builders.set(root, b)
       if (this.builders.size > 6) for (const [r, old] of this.builders) if (r !== root && !this.watched(r)) { old.stop(); this.builders.delete(r); break }
     }
     return b
   }
+  private covered?: Builder
+  /** Keep the latest pages for the pictures on the start screen, which are drawn without opening the project. */
+  private cover = debounce(() => void (async () => {
+    const pdf = this.covered?.pdfPath(), id = this.project.meta.id, to = this.app.coverPath(id)
+    if (!pdf || !this.app.store.data.projects[id]) return
+    await fsp.mkdir(path.dirname(to), { recursive: true })
+    await fsp.copyFile(pdf, to + '.new', fs.constants.COPYFILE_FICLONE); await fsp.rename(to + '.new', to)
+  })().catch(() => {}), 1200, 10_000)
   /** Leave an up-to-date PDF beside the .tex, as VS Code does, once a build has settled without errors. */
   private async copyPdf(b: Builder, info: BuildInfo) {
     if (info.kind !== 'full' || this.app.config.mode !== 'desktop' || this.app.store.data.settings.savePdf === false) return
@@ -164,11 +173,13 @@ export class App {
   private lan?: http.Server
   private docConns = new Map<Doc, Map<WebSocket, Set<number>>>()
   private tries = new Map<string, { n: number; at: number }>()
+  private tools!: Setup
   private imports = new Map<string, { who: string; at: number; doc: Imported }>()
   localToken = ''
   server: http.Server
 
   constructor(public config: Config) {
+    this.tools = new Setup(path.join(config.cacheDir, 'setup'))
     fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o711 })
     fs.mkdirSync(config.cacheDir, { recursive: true })
     this.store = new Store(config.dataDir)
@@ -313,6 +324,15 @@ export class App {
   }
 
   /** Look up a project and check what this person may do in it. */
+  coverPath(id: string) { return path.join(this.config.dataDir, 'covers', `${id}.pdf`) }
+  /** The PDF to picture on the start screen: the last one built here, or one already beside its .tex in a folder on this computer. */
+  private async findCover(p: ProjectMeta, local: boolean) {
+    const at = async (f: string) => { const st = await fsp.stat(f).catch(() => undefined); return st?.isFile() && st.size && st.size < 80e6 ? { file: f, at: Math.floor(st.mtimeMs) } : undefined }
+    const own = await at(this.coverPath(p.id))
+    if (own || !local) return own
+    const names = new Set(await fsp.readdir(p.dir).catch(() => [])), pdfs = [...names].filter((f) => /\.pdf$/i.test(f) && names.has(f.replace(/\.pdf$/i, '.tex'))).sort((a, b) => +(b === 'main.pdf') - +(a === 'main.pdf') || a.localeCompare(b))
+    return pdfs.length ? at(path.join(p.dir, pdfs[0])) : undefined
+  }
   private async access(c: Ctx, need: Role = 'view'): Promise<{ live: Live; role: Role }> {
     if (!c.who) throw new HttpError(401, 'Sign in first.')
     const meta = this.store.data.projects[c.params[0]]
@@ -340,7 +360,20 @@ export class App {
       settings: c.who?.kind === 'local' ? s.data.settings : undefined,
       home: c.who?.kind === 'local' ? os.homedir() : undefined,
       tex: !!findTool('pdflatex'),
+      canInstall: c.who?.kind === 'local' && this.tools.canInstall, ownTex: c.who?.kind === 'local' && this.tools.ours,
     }))
+    // ----- installing tools: only ever for the person at this computer, and only when they press the button -----
+    A('GET', '/api/setup', (c) => { this.local(c); return { ...this.tools.now, tex: !!findTool('pdflatex'), git: !!findTool('git'), python: !!findTool('python3') } })
+    A('POST', '/api/setup', async (c) => {
+      this.local(c)
+      const b = await c.json()
+      if (b.cancel) return this.tools.cancel()
+      if (b.what === 'tex') return this.tools.installTex()
+      if (b.what === 'package') return this.tools.addPackage(String(b.name))
+      if (b.what === 'python') return this.tools.addModule(String(b.name), () => {})
+      if (b.what === 'apple') return this.tools.apple()
+      throw new HttpError(400, 'Photon can’t install that.')
+    })
     A('PUT', '/api/settings', async (c) => { this.local(c); Object.assign(s.data.settings, await c.json()); s.save() })
     A('POST', '/api/signup', async (c) => {
       if (this.config.mode !== 'hosted') throw new HttpError(404, 'Not found.')
@@ -353,10 +386,16 @@ export class App {
     A('POST', '/api/codes', (c) => { if (!c.who?.admin || this.config.mode !== 'hosted') throw new HttpError(403, 'Only the server owner can invite people.'); return { code: s.newCode() } })
 
     // ----- projects -----
-    A('GET', '/api/projects', (c) => {
+    A('GET', '/api/projects', async (c) => {
       if (!c.who) throw new HttpError(401, 'Sign in first.')
-      return Object.values(s.data.projects).filter((p) => s.role(c.who!, p)).sort((a, b) => b.openedAt - a.openedAt)
-        .map((p) => ({ id: p.id, name: p.name, role: s.role(c.who!, p), openedAt: p.openedAt, dir: c.who!.kind === 'local' ? p.dir : undefined, remote: p.remote?.url, overleaf: !!p.overleaf, missing: !fs.existsSync(p.dir) }))
+      return Promise.all(Object.values(s.data.projects).filter((p) => s.role(c.who!, p)).sort((a, b) => b.openedAt - a.openedAt)
+        .map(async (p) => ({ id: p.id, name: p.name, role: s.role(c.who!, p), openedAt: p.openedAt, dir: c.who!.kind === 'local' ? p.dir : undefined, remote: p.remote?.url, overleaf: !!p.overleaf, missing: !fs.existsSync(p.dir), cover: (await this.findCover(p, c.who!.kind === 'local'))?.at })))
+    })
+    A('GET', '/api/p/:id/cover', async (c) => {
+      const p = s.data.projects[c.params[0]]
+      const f = c.who && p && s.role(c.who, p) ? await this.findCover(p, c.who.kind === 'local') : undefined
+      if (!f) throw new HttpError(404, 'There’s no picture of this document yet.')
+      c.res.setHeader('Content-Type', 'application/pdf'); c.res.end(await fsp.readFile(f.file))
     })
     // A Word file, or a link to a Google Doc, turned into LaTeX and kept for a while until a project is made from it.
     A('POST', '/api/import', async (c) => {
@@ -385,11 +424,12 @@ export class App {
       const from = b.import ? this.imports.get(String(b.import)) : undefined
       if (b.import && (!from || from.who !== c.who.id)) throw new HttpError(410, 'That import has expired. Bring the document in again.')
       const t = b.template ? findTemplate(String(b.template)) : undefined, more = b.template ? findMore(String(b.template)) : undefined
+      if (more && from && !more.takes) throw new HttpError(400, 'That template can’t take an imported document. Pick another, or Plain.')
       if (b.template && !t && !more) throw new HttpError(400, 'That template doesn’t exist.')
       await fsp.mkdir(dir, { recursive: true })
-      if (more) for (const [f, text] of Object.entries(more.make(name))) await fsp.writeFile(path.join(dir, f), text)
-      else if (t || from) {
-        const made: Record<string, string | Buffer> = { ...(t ? files(t, name, b.look === 'adish' ? 'adish' : 'ib', from?.doc) : plain(name, from!.doc)), ...from?.doc.files }
+      if (t || from || more) {
+        const opt = more?.options?.[1].find(([o]) => o === b.option)?.[0]
+        const made: Record<string, string | Buffer> = { ...(more ? (from ? fill(more, name, opt, from.doc) : more.make(name, opt)) : t ? files(t, name, b.look === 'adish' ? 'adish' : 'ib', from?.doc) : plain(name, from!.doc)), ...from?.doc.files }
         for (const [f, data] of Object.entries(made)) { await fsp.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fsp.writeFile(path.join(dir, f), data) }
         if (b.import) this.imports.delete(String(b.import))
       }
@@ -401,6 +441,7 @@ export class App {
       const l = await this.live.get(c.params[0])?.catch(() => undefined)
       await l?.stop(); this.live.delete(c.params[0])
       s.revoke(c.params[0]); delete s.data.projects[c.params[0]]; s.save()
+      if (/^[\w-]+$/.test(c.params[0])) await fsp.rm(this.coverPath(c.params[0]), { force: true })
     })
     A('GET', '/api/p/:id', async (c) => {
       const { live, role } = await this.access(c)
@@ -779,6 +820,7 @@ export class App {
     return this.config.port
   }
   async close() {
+    this.tools.cancel()
     this.lan?.close(); this.lan?.closeAllConnections()
     this.server.close()
     for (const l of this.live.values()) await l.then((x) => x.stop(), () => {})
