@@ -120,7 +120,7 @@ test('search, history and downloading', async () => {
 test('a Google Docs export becomes a document that builds', async () => {
   const i = (await s.me.call('POST', '/api/import', sample())).json
   assert.equal(i.count.equations, 6)
-  for (const [name, extra] of [['EE', { template: 'ee-physics', look: 'adish' }], ['Plain', {}]] as const) {
+  for (const [name, extra] of [['EE', { template: 'ee-physics' }], ['Plain', {}]] as const) {
     const imp = name === 'EE' ? i.id : (await s.me.call('POST', '/api/import', sample())).json.id
     const p = (await s.me.call('POST', '/api/projects', { name, import: imp, ...extra })).json
     const b = await s.me.build(p.id)

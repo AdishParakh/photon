@@ -1,7 +1,7 @@
 // Builds a small Word file laid out the way Google Docs exports one.
 import zlib from 'node:zlib'
 import { zip } from '../server/zip.ts'
-const png = (w = 60, h = 40) => {
+export const png = (w = 60, h = 40) => {
   const raw = Buffer.alloc((w * 3 + 1) * h, 120); for (let y = 0; y < h; y++) raw[y * (w * 3 + 1)] = 0
   const chunk = (t: string, d: Buffer) => { const b = Buffer.concat([Buffer.from(t), d]), o = Buffer.alloc(b.length + 8); o.writeUInt32BE(d.length, 0); b.copy(o, 4); o.writeUInt32BE(zlib.crc32(b), b.length + 4); return o }
   const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2

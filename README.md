@@ -14,9 +14,11 @@ For reports, papers, essays, letters and slides, whether or not you've used LaTe
 - **Journal formats.** IEEE, ACM, Springer LNCS, JMLR, Elsevier, APS and AIP, AAS, MNRAS, ACS, Quantum, AMS and APA, each using the publisher's own LaTeX class.
 - **IB coursework.** IAs, extended essays, the TOK essay and the HL essay, in two looks. *Format as IB work*, in the More menu, does the same to something you've already written.
 - **Check before handing in.** Finds words over the limit, your name in anonymous work, notes left behind, figures nobody mentions and sources nobody cites. It also shows how many words each part has.
-- **Graphs from data.** Paste columns from a spreadsheet. Get error bars, a best-fit line, and a gradient with its uncertainty.
+- **Graphs from data.** Paste columns from a spreadsheet. Get error bars, a best-fit line, and a gradient with its uncertainty. Or start from a picture of a graph: mark the axes, and Photon reads the points off it.
+- **Drawings from pictures.** Choose a photo of a sketch, a screenshot or a scan, and Photon turns the lines, boxes, circles, curves and arrows into TikZ you can keep editing with the mouse. You type the labels. It all happens on your computer, with no AI service. Clear lines on plain paper work best.
+- **Fonts.** Eight font sets and three text sizes from the toolbar, with matching maths where there is one.
 - **Sources in one step.** Paste a DOI, an ISBN, an arXiv number or a web address.
-- **Google Docs and Word files** become LaTeX, with their equations, tables, pictures and footnotes.
+- **Google Docs, Word files and PDFs** become LaTeX, with their tables, pictures and footnotes. Equations come over from Docs and Word as code. A PDF doesn't keep that code, so its displayed equations come in as pictures for you to retype.
 - **Read aloud**, spelling, history, two-way jumping between code and page, and Python scripts that rebuild your figures.
 
 ## Install

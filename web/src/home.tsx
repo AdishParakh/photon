@@ -74,7 +74,7 @@ export function Home({ need }: { need: ComponentChildren }) {
     <nav aria-label="Start">
       <header><img src="/icon.svg" alt="" width="38" height="38" /><h1>Photon</h1></header>
       <button class="main" onClick={() => open('new')}><Icon n="plus" s={17} />New document</button>
-      {local && <Go n="folder" t="Open a folder" ok={openDir} />}<Go n="down" t="Bring in a Google Doc" ok={() => open('new', { bring: true })} /><Go n="share" t="Join a friend" ok={join} /><Go n="learn" t="Learn the basics" ok={startCourse} />
+      {local && <Go n="folder" t="Open a folder" ok={openDir} />}<Go n="down" t="Bring in a document" ok={() => open('new', { bring: true })} /><Go n="share" t="Join a friend" ok={join} /><Go n="learn" t="Learn the basics" ok={startCourse} />
       <h2>Create</h2>
       {QUICK.map((id) => <Go n="files" t={id === 'paper' ? 'Research paper' : findMore(id)!.name} ok={() => open('new', { pick: id })} />)}
       <i class="gap" />{m.who?.kind === 'user' && <button class="txt" onClick={() => void api('POST', '/api/logout').then(() => location.reload())}>Sign out {m.who.name}</button>}

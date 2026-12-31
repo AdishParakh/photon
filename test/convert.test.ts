@@ -8,7 +8,7 @@ import { fromDocx, googleDoc, unzip } from '../server/docx.ts'
 import { mathText, omml, xml } from '../server/omml.ts'
 import { zip } from '../server/zip.ts'
 import { formatDoc } from '../shared/format.ts'
-import { files, findTemplate, LOOKS, TEMPLATES } from '../shared/ib.ts'
+import { files, findTemplate, TEMPLATES } from '../shared/ib.ts'
 import { sample } from './sample-docx.ts'
 
 const r = (t: string) => `<m:r><m:t>${t}</m:t></m:r>`
@@ -46,25 +46,30 @@ test('a zip made here opens elsewhere', () => {
   assert.match(execFileSync('unzip', ['-t', f]).toString(), /No errors/)
   fs.rmSync(path.dirname(f), { recursive: true })
 })
-test('every template makes its files in both looks', () => {
+test('every template makes its files', () => {
   assert.equal(new Set(TEMPLATES.map((t) => t.id)).size, TEMPLATES.length)
-  for (const t of TEMPLATES) for (const [look] of LOOKS) {
-    const f = files(t, 'My work', look)
+  for (const t of TEMPLATES) {
+    const f = files(t, 'My work')
     assert.ok(f['ibstyle.sty'], t.id)
     for (const d of t.docs) assert.match(f[`${d.file}.tex`], new RegExp(`Photon template = ${t.id}`))
     assert.ok(!Object.values(f).some((x) => /(?<!@if)undefined|\$\{|\[object/.test(x)), `${t.id} has a hole in it`)
   }
 })
+test('a document made with the old second look can still be formatted, and keeps what was typed', () => {
+  const src = '% !Photon template = ee-physics, adish\n\\documentclass[a4paper, 12pt]{article}\n\\usepackage[hints]{ibstyle} % old\n\\title{Waves}\n\\newcommand{\\ibquestion}{How fast?}\n\\newcommand{\\ibsession}{May 2027}\n\\begin{document}\n%TC:ignore\n\\frontpage\n%TC:endignore\nText.\n\\end{document}\n'
+  const a = formatDoc(src, findTemplate('ee-physics')!, { name: 'Waves' }).text
+  assert.match(a, /^% !Photon template = ee-physics\n/); assert.ok(a.includes('{How fast?}')); assert.equal(formatDoc(a, findTemplate('ee-physics')!, { name: 'Waves' }).text, a)
+})
 test('formatting keeps the writing, hides the name, and settles after one go', () => {
   const src = '\\documentclass[10pt,twocolumn]{article}\n\\usepackage{amsmath}\n\\title{Waves}\n\\author{Sam Smith}\n\\begin{document}\n\\maketitle\n\\tableofcontents\n\\section{Introduction}\nSome text, 50\\% done. By Sam Smith.\n\\end{document}\n'
   const t = findTemplate('ee-physics')!
-  for (const [look] of LOOKS) {
-    const a = formatDoc(src, t, { name: 'Waves', look, words: 7 }), live = a.text.split('\n').filter((l) => !l.trimStart().startsWith('%')).join('\n')
+  {
+    const a = formatDoc(src, t, { name: 'Waves', words: 7 }), live = a.text.split('\n').filter((l) => !l.trimStart().startsWith('%')).join('\n')
     assert.ok(live.includes('\\section{Introduction}\nSome text, 50\\% done. By Sam Smith.\n\\end{document}'))
     assert.ok(!/\\author|twocolumn|\\maketitle|\\tableofcontents/.test(live))
     assert.ok(live.includes('\\ibwordtotal}{7}'))
     assert.ok(a.check.some((x) => /Your name is still in the text, on line \d+/.test(x)))
-    assert.equal(formatDoc(a.text, t, { name: 'Waves', look, words: 7 }).text, a.text)
+    assert.equal(formatDoc(a.text, t, { name: 'Waves', words: 7 }).text, a.text)
   }
-  assert.throws(() => formatDoc('just a chapter', t, { name: 'x', look: 'ib' }), /main file/)
+  assert.throws(() => formatDoc('just a chapter', t, { name: 'x' }), /main file/)
 })

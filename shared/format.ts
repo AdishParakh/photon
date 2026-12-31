@@ -1,4 +1,4 @@
-import { counterLines, fieldLines, fieldsOf, FRONT, magic, sectionTex, type Look, type Template } from './ib.ts'
+import { counterLines, fieldLines, FRONT, magic, sectionTex, type Template } from './ib.ts'
 
 /** The text of a `{group}` starting at or after `at`, and where it ends. */
 function group(s: string, at: number): [string, number] | undefined {
@@ -22,11 +22,11 @@ const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const list = (x: string[]) => (x.length < 2 ? x.join('') : `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`)
 
 export interface Formatted { text: string; done: string[]; check: string[]; missing: string[] }
-export interface FormatOptions { name: string; look: Look; loaded?: string[]; headings?: string[]; addMissing?: boolean; file?: string; words?: number }
+export interface FormatOptions { name: string; loaded?: string[]; headings?: string[]; addMissing?: boolean; file?: string; words?: number }
 
 /** Restyle an existing document as a piece of IB work. The writing itself is never changed. */
 export function formatDoc(src: string, t: Template, o: FormatOptions): Formatted {
-  const done: string[] = [], check: string[] = [], fields = fieldsOf(t, o.look)
+  const done: string[] = [], check: string[] = [], fields = t.fields
   const at = live(src, /\\begin\s*\{document\}/)
   if (!at) throw new Error('This isn’t the main file of a document. Pick the main file under “Showing” first.')
   let pre = src.slice(0, at.index), body = src.slice(at.index + at[0].length)
@@ -86,12 +86,11 @@ export function formatDoc(src: string, t: Template, o: FormatOptions): Formatted
       if (untitled && boxes[0]) { pre = pre.trimEnd() + `\n\n\\title{${boxes[0]}}\n`; untitled = false; if (boxes[1] && fields.some((f) => f[1] === 'question')) have.question ??= boxes[1] }
       const code = /\b([a-z]{3}\d{3})\b/.exec(front.replace(/\\[a-zA-Z]+/g, ' ')); if (code) have.code ??= code[1]
       const typed = /word\s*count\D{0,20}?(\d[\d,]*)/i.exec(front); if (typed && /^0?$/.test(have.wordtotal ?? '')) have.wordtotal = typed[1]
-      const when = /\b(May|November)\s+20\d\d\b/.exec(front); if (when) have.session ??= when[0]
       check.push('Your old title page is kept as a comment. Copy anything you still need into the lines at the top.')
     } else if (mt) cut(mt.index, mt.index + mt[0].length, `\n${FRONT}\n`)
     else body = `\n${FRONT}\n` + body
     const names = list(fields.map((f) => f[0][0].toLowerCase() + f[0].slice(1)))
-    done.push(t.front === 'cover' || o.look === 'adish' ? `A cover page with the title and ${names}.` : `A title block with ${names}.`)
+    done.push(t.front === 'cover' ? `A cover page with the title and ${names}.` : `A title block with ${names}.`)
   }
   if (fields.some((f) => f[1] === 'wordtotal')) {
     if (/^0?$/.test(have.wordtotal ?? '')) { if (o.words) have.wordtotal = String(o.words) }
@@ -103,13 +102,15 @@ export function formatDoc(src: string, t: Template, o: FormatOptions): Formatted
     if (toc) body = body.slice(0, toc.index) + comment(toc[0]) + body.slice(toc.index + toc[0].length)
     done.push('A contents page, with page numbers starting after it.')
   }
-  done.unshift(`${o.look === 'ib' ? 'An Arial-style' : 'A Palatino-style'} font at ${t.size} points, ${{ single: 'single', onehalf: '1.5', double: 'double' }[t.spacing]} line spacing and numbered A4 pages.`)
-  pre = `${magic(t, o.look)}\n` + pre.trimEnd() + `\n\\usepackage[${['hints', ...(other ? ['nobib'] : [])].join(', ')}]{ibstyle} % the IB layout. Keep this after your other packages\n${fieldLines(t, o.look, have)}\n\n${counterLines(t)}\n`
+  done.unshift(`An Arial-style font at ${t.size} points, ${{ single: 'single', onehalf: '1.5', double: 'double' }[t.spacing]} line spacing and numbered A4 pages.`)
+  // Details the last format asked for and this one doesn't. They print nothing, but somebody wrote them.
+  const spare = Object.entries(have).filter(([k, v]) => v.trim() && !fields.some((f) => f[1] === k)).map(([k, v]) => `\\newcommand{\\ib${k}}{${v}}\n`).join('')
+  pre = `${magic(t)}\n` + pre.trimEnd() + `\n\\usepackage[${['hints', ...(other ? ['nobib'] : [])].join(', ')}]{ibstyle} % the IB layout. Keep this after your other packages\n${fieldLines(t, have)}\n${spare}\n${counterLines(t)}\n`
 
   const hit = who.split(/\s+and\s+|,/).map((x) => x.trim()).find((x) => x.length > 4 && live(body, new RegExp(quote(x))))
   if (hit) check.push(`Your name is still in the text, on line ${(pre + '\\begin{document}' + body.slice(0, live(body, new RegExp(quote(hit)))!.index)).split('\n').length}.`)
   if (live(body, /\\begin\s*\{abstract\}/)) check.push(t.kind === 'ee' ? 'It has an abstract. Extended essays shouldn’t have one.' : 'It has an abstract. IB work doesn’t need one, and it counts towards the limit.')
-  for (const [f, m, v] of fields) if ((have[m] ?? v) === v && !/^(pagetotal|session)$/.test(m) && !(m === 'subject' && t.id !== 'ee-interdisciplinary')) check.push(`Fill in “${f}” near the top.`)
+  for (const [f, m, v] of fields) if ((have[m] ?? v) === v && m !== 'pagetotal' && !(m === 'subject' && t.id !== 'ee-interdisciplinary')) check.push(`Fill in “${f}” near the top.`)
 
   const doc = t.docs.find((d) => o.file?.replace(/^.*\//, '') === `${d.file}.tex`) ?? t.docs[0]
   const heads = (o.headings ?? [...body.matchAll(/\\(?:chapter|section|subsection)\*?\s*\{([^}]*)\}/g)].map((m) => m[1])).map(words)

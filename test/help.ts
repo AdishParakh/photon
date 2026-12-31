@@ -13,6 +13,7 @@ export const until = async <T>(f: () => T | Promise<T>, what: string, ms = 25_00
 }
 export async function start(port: number, mode: 'desktop' | 'hosted' = 'desktop') {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'photon-test-')))
+  process.env.PHOTON_PROJECTS = path.join(dir, 'projects') // never the real documents folder
   process.env.PAR_GLOBAL_TEMP ??= path.join(dir, 'par') // biber unpacks itself here, once for each test file
   fs.mkdirSync(process.env.PAR_GLOBAL_TEMP, { recursive: true })
   const app = new App({ mode, dataDir: `${dir}/data`, cacheDir: `${dir}/cache`, webDir: dir, port, host: '127.0.0.1' } as never)

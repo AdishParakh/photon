@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fromCsl, lookup, outside, page } from '../server/lookup.ts'
+import { FONTS, fontOf, withFont, withSize } from '../shared/fonts.ts'
 import { checkDoc } from '../shared/check.ts'
 import { fill, MORE } from '../shared/templates.ts'
 import { equation, fit, gradients, graphTex, parseData, plusMinus, readGraph, show, type Graph } from '../shared/fit.ts'
@@ -18,6 +19,16 @@ test('LaTeX becomes the words a reader sees', () => {
   assert.equal(countWords('It’s 3.5 cm long, well-made.'), 5)
   assert.equal(bodyOf('\\title{x}\n\\begin{document}\nHi\n\\end{document}\nafter').trim(), 'Hi')
   assert.deepEqual(paragraphs('\\begin{document}\n\\section{A}\nOne\ntwo.\n\n\\begin{equation}\nx\n\\end{equation}\nThree.\n\\end{document}').map((p) => [p.from, p.to, p.text]), [[2, 2, 'A'], [3, 4, 'One two.'], [9, 9, 'Three.']])
+})
+test('changing the font or size touches one line, and can be undone', () => {
+  const src = '\\documentclass[a4paper, 11pt]{article}\n\\usepackage{tgheros}\n% \\begin{document}\n\\begin{document}\nHi % Photon font: times\n\\end{document}\n'
+  let now = src
+  for (const f of FONTS) { now = withFont(now, f.id); assert.equal(fontOf(now)?.id, f.id); assert.equal(now.split('\n').length, src.split('\n').length + 1); assert.equal(withFont(now, f.id), now) }
+  assert.equal(withFont(now, ''), src); assert.equal(fontOf(src), undefined)
+  assert.match(withFont(src, 'times'), /newtxmath/); assert.ok(!/newtxmath/.test(withFont(src, 'times', ['newpxmath']))); assert.match(withFont(withFont(src, 'times'), 'palatino', ['newtxmath']), /mathpazo/)
+  assert.match(withFont(src.replace('tgheros', 'fontspec'), 'times'), /\\setmainfont/)
+  assert.throws(() => withFont('a chapter', 'times'), /main file/)
+  for (const [a, b] of [['[a4paper, 11pt]', '[a4paper, 12pt]'], ['', '[12pt]'], ['[a4paper]', '[12pt, a4paper]'], ['[fontsize=10pt]', '[fontsize=12pt]']]) assert.ok(withSize(`% x\n\\documentclass${a}{article}\n`, 12).includes(`\\documentclass${b}{article}`), a)
 })
 test('data is read from spreadsheets and typing', () => {
   assert.deepEqual(parseData('Length (m)\tPeriod (s)\n0.2\t0.9\n0.4\t1.27').heads, ['Length (m)', 'Period (s)'])
@@ -96,7 +107,7 @@ test('every IB template is on exactly one card, and imports land in the template
   }
 })
 test('fresh templates are flagged as unfinished, and college ones exist once', () => {
-  for (const t of TEMPLATES) { const f = files(t, 'W', 'ib'), root = `${t.docs[0].file}.tex`; assert.ok(checkDoc({ files: f, order: [root], root, template: t.id, bib: {}, problems: [] }).findings.some((x) => /grey template note/.test(x.text)), t.id) }
+  for (const t of TEMPLATES) { const f = files(t, 'W'), root = `${t.docs[0].file}.tex`; assert.ok(checkDoc({ files: f, order: [root], root, template: t.id, bib: {}, problems: [] }).findings.some((x) => /grey template note/.test(x.text)), t.id) }
   assert.equal(new Set([...MORE, ...TEMPLATES].map((m) => m.id)).size, MORE.length + TEMPLATES.length)
   for (const m of MORE) for (const [k, v] of Object.entries(m.make('A & B'))) if (v.includes('\\documentclass')) assert.ok(v.startsWith(`% !Photon template = ${m.id}\n`), k)
   assert.equal(findTemplate('ee-reflection')?.docs[0].limit, 500)

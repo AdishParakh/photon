@@ -9,21 +9,25 @@ import { imageUrl } from './live'
 import { monaco, themeList } from './monaco'
 import { math, renderBlock } from './render'
 import { formatDoc } from '../../shared/format'
-import { docFor, findTemplate, LOOKS, style, FAMILIES, familyOf, TEMPLATES, type Look, type Template } from '../../shared/ib'
+import { docFor, findTemplate, style, FAMILIES, familyOf, TEMPLATES, type Template } from '../../shared/ib'
 import { BY, CATS, findMore, type Cat } from '../../shared/templates'
 import type { More } from '../../shared/college'
 import { readGraph } from '../../shared/fit'
+import { isDrawing, readDrawing } from '../../shared/draw'
+import { DrawForm, PointsForm } from './draw'
 import { CheckForm, GraphForm, SetupForm } from './tools'
 import { active, attempt, base, build, canEdit, dialog, IMAGE, index, isLocal, me, P, project, root, settings, setSettings, toast } from './state'
 
-export function Modal({ title, wide, children, foot }: { title: string; wide?: boolean; children: ComponentChildren; foot?: ComponentChildren }) {
-  const box = useRef<HTMLDivElement>(null)
+/** `held` means there's work in it, so a stray click outside or Escape doesn't throw it away. */
+export function Modal({ title, wide, held, children, foot }: { title: string; wide?: boolean | 'more'; held?: boolean; children: ComponentChildren; foot?: ComponentChildren }) {
+  const box = useRef<HTMLDivElement>(null), hold = useRef(held)
+  hold.current = held
   useEffect(() => {
     const was = document.activeElement as HTMLElement | null
     const first = box.current!.querySelector<HTMLElement>('[autofocus], input:not([type=hidden]), textarea, select')
     ;(first ?? box.current!).focus()
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); dialog.value = undefined }
+      if (e.key === 'Escape') { e.preventDefault(); if (!hold.current) dialog.value = undefined }
       if (e.key === 'Tab') {
         const all = [...box.current!.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], math-field')].filter((x) => !(x as HTMLButtonElement).disabled && x.offsetParent)
         const i = all.indexOf(document.activeElement as HTMLElement)
@@ -34,8 +38,8 @@ export function Modal({ title, wide, children, foot }: { title: string; wide?: b
     return () => { removeEventListener('keydown', key); was?.focus?.() }
   }, [])
   return (
-    <div class="scrim" onPointerDown={(e) => { if (e.target === e.currentTarget) dialog.value = undefined }}>
-      <div class={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
+    <div class="scrim" onPointerDown={(e) => { if (e.target === e.currentTarget && !held) dialog.value = undefined }}>
+      <div class={`modal${wide ? ' wide' : ''}${wide === 'more' ? ' more' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
         <header><h2>{title}</h2><button class="icon" aria-label="Close" onClick={() => { dialog.value = undefined }}><Icon n="x" /></button></header>
         <div class="mbody">{children}</div>
         {foot && <footer>{foot}</footer>}
@@ -62,6 +66,7 @@ export async function upload(files: FileList | File[], into = ''): Promise<strin
 }
 function FigureForm() {
   if (dialog.value!.edit && readGraph(source())) return <GraphForm />
+  if (dialog.value!.edit && isDrawing(source())) return readDrawing(source()) ? <DrawForm /> : <TooSpecial what="drawing" />
   const was = useMemo(() => parseFigure(source()), []), edit = dialog.value!.edit
   const dir = root.value?.includes('/') ? root.value.slice(0, root.value.lastIndexOf('/') + 1) : ''
   const images = project.value!.tree.filter((f) => IMAGE.test(f.path) && !/\.svg$|\.webp$|\.gif$/i.test(f.path) && f.path.replace(/\.pdf$/, '.tex') !== root.value)
@@ -89,6 +94,7 @@ function FigureForm() {
           <input id="wid" type="range" min={20} max={100} step={5} value={f.width} onInput={(e) => set({ ...f, width: +e.currentTarget.value })} />
           {index.value?.twoColumn && <label class="tick"><input type="checkbox" checked={f.wide} onChange={(e) => set({ ...f, wide: e.currentTarget.checked })} /> Stretch across both columns</label>}
           <div class="paper small">{f.file ? <div style={{ width: `${f.width}%`, margin: '0 auto' }}>{thumb(f.file)}</div> : <p class="hint">Your picture will appear here.</p>}<div class="cap"><b>Figure:</b> <span dangerouslySetInnerHTML={{ __html: renderBlock(f.caption || 'Describe this figure', { ix: index.value, image: () => undefined }).replace(/<\/?p>/g, '') }} /></div></div>
+          {f.file && !edit && /\.(png|jpe?g)$/i.test(f.file) && <button class="linkish" onClick={() => { const p = f.file; dialog.value = { name: 'draw', from: imageUrl(p.startsWith(dir) ? p.slice(dir.length) : p), caption: f.caption } }}>Turn this picture into a drawing you can edit</button>}
           <p class="hint">LaTeX numbers the figure for you and may move it to where it fits best. Use <b>Refer to</b> to mention it in your text.</p>
         </div>
       </div>
@@ -330,21 +336,20 @@ function QuickOpen() {
 }
 const span = (t: Template) => t.pages ? `${t.pages[0]} to ${t.pages[1]} pages` : t.docs.length > 1 && t.docs.every((d) => d.limit === t.docs[0].limit) ? `${t.docs.length} × ${t.docs[0].limit} words` : t.docs.length > 1 ? `${t.docs.length} parts` : t.docs[0].limit ? `${t.docs[0].limit.toLocaleString()} words` : ''
 const FROM = { ib: 'Checked against an IB publication', schools: 'Checked against school sites, not the IB’s own guide', unsure: 'Not confirmed. Check this one with your teacher' }
-type Pick = { kind?: string; id?: string; look?: Look }
+type Pick = { kind?: string; id?: string }
 const IBKINDS = [['ia', 'IA'], ['ee', 'Extended essay'], ['core', 'TOK and HL essay']] as const
 /** The IB part: one card for each kind of document, then the subject. */
-function IbPicker({ kind, id, look, set }: { kind: string; id: string; look: Look; set: (x: Pick) => void }) {
+function IbPicker({ kind, id, set }: { kind: string; id: string; set: (x: Pick) => void }) {
   const t = findTemplate(id), fam = familyOf(id), list = FAMILIES.filter((f) => f.kind === kind), groups = [...new Set(list.map((f) => f.group))]
   return <>
     <div class="seg sub">{IBKINDS.map(([k, n]) => <button class={k === kind ? 'on' : ''} aria-pressed={k === kind} onClick={() => set({ kind: k, id: '' })}>{n}</button>)}</div>
     <div class="picks">{groups.map((g) => <section><h3>{g}</h3>{list.filter((f) => f.group === g).map((f) => <button class={f === fam ? 'on' : ''} aria-pressed={f === fam} onClick={() => { if (f !== fam) set({ id: f.ids[0] }) }}><b>{f.name}</b><small>{f.ids.length > 1 ? `${f.ids.length} ${f.name === 'History' || /anthro/.test(f.name) ? 'versions' : f.name === 'HL essay' || f.name === 'Mathematics' ? 'courses' : 'subjects'}` : span(findTemplate(f.ids[0])!)}</small></button>)}</section>)}</div>
     {fam && fam.ids.length > 1 && <label class="opt">Which one<select value={id} onChange={(e) => set({ id: e.currentTarget.value })}>{fam.ids.map((x) => <option value={x}>{findTemplate(x)!.subject}</option>)}</select><small>{span(t!)}</small></label>}
-    <div class="looks" role="radiogroup" aria-label="Look">{LOOKS.map(([k, n, d]) => <button role="radio" aria-checked={look === k} class={look === k ? 'on' : ''} onClick={() => set({ look: k })}><b class={`lk-${k}`}>{n}</b><small>{d}</small></button>)}</div>
     {t && <p class={t.from === 'unsure' ? 'hint warn' : 'hint'}><b>{t.task}{t.guide ? `, ${t.guide.toLowerCase()}` : ''}.</b> {FROM[t.from]}.</p>}
   </>
 }
 function NewForm() {
-  const bring = !!dialog.value?.bring, quick = findMore(dialog.value?.pick ?? ''), [cat, setCat] = useState<string>(bring ? '' : quick ? CATS.find(([c]) => BY[c].includes(quick))![0] : 'general'), [kind, setKind] = useState('ia'), [id, setId] = useState(quick?.id ?? ''), [opt, setOpt] = useState(quick?.options?.[1][0][0] ?? ''), [look, setLook] = useState<Look>('ib'), [name, setName] = useState(quick?.name ?? ''), [own, setOwn] = useState(false), [busy, setBusy] = useState(''), [find, setFind] = useState('')
+  const bring = !!dialog.value?.bring, quick = findMore(dialog.value?.pick ?? ''), [cat, setCat] = useState<string>(bring ? '' : quick ? CATS.find(([c]) => BY[c].includes(quick))![0] : 'general'), [kind, setKind] = useState('ia'), [id, setId] = useState(quick?.id ?? ''), [opt, setOpt] = useState(quick?.options?.[1][0][0] ?? ''), [name, setName] = useState(quick?.name ?? ''), [own, setOwn] = useState(false), [busy, setBusy] = useState(''), [find, setFind] = useState('')
   const [link, setLink] = useState(''), [got, setGot] = useState<{ id: string; title: string; count: Record<string, number>; notes: string[] }>(), pick = useRef<HTMLInputElement>(null)
   const t = cat === 'ib' ? findTemplate(id) : undefined, m = cat && cat !== 'ib' ? findMore(id) : undefined, word = find.trim().toLowerCase()
   const usable = (c: Cat) => BY[c].filter((x) => !bring || x.takes), cats = [...CATS.filter(([c]) => usable(c).length), ['ib', 'IB'], ['', bring ? 'Plain' : 'Blank']] as [string, string][]
@@ -352,19 +357,26 @@ function NewForm() {
   const ibName = (x?: Template) => x ? (x.kind === 'core' ? x.subject.replace(':', ',') : `${x.subject.replace(/:.*/, '')} ${x.kind === 'ia' ? 'IA' : 'EE'}`) : ''
   const go = (c: string) => { setCat(c); setId(''); setFind(''); suggest('') }
   const choose = (x: More, c: string) => { setCat(c); setId(x.id); setOpt(x.options?.[1][0][0] ?? ''); suggest(x.name) }
-  const setIb = (x: Pick) => { if (x.kind !== undefined) setKind(x.kind); if (x.look) setLook(x.look); if (x.id !== undefined) { setId(x.id); suggest(ibName(findTemplate(x.id))) } }
-  const fetchDoc = async (f?: File) => { setBusy('read'); setGot(undefined); const r = await attempt(f ? api('POST', '/api/import', f) : api('POST', '/api/import?link', { link: link.trim() })); if (r) setGot(r); setBusy('') }
+  const setIb = (x: Pick) => { if (x.kind !== undefined) setKind(x.kind); if (x.id !== undefined) { setId(x.id); suggest(ibName(findTemplate(x.id))) } }
+  const [said, setSaid] = useState(''), shut = useRef(false)
+  useEffect(() => () => { shut.current = true }, [])
+  const fetchDoc = async (f?: File) => {
+    setBusy('read'); setSaid('Reading the document…'); setGot(undefined)
+    const r = await attempt(!f ? api('POST', '/api/import?link', { link: link.trim() }) : /\.pdf$/i.test(f.name) || f.type === 'application/pdf' ? import('./pdfin').then((p) => p.bringPdf(f, setSaid, () => shut.current)) : api('POST', '/api/import', f))
+    if (r) setGot(r)
+    setBusy('')
+  }
   const ready = !!name.trim() && (!cat || !!t || !!m) && (!bring || !!got) && !busy
-  const ok = async () => { if (!ready) return; setBusy('make'); try { const p = await api('POST', '/api/projects', { name: name.trim(), template: cat ? id : undefined, option: m ? opt : undefined, look, import: got?.id }); close(); location.hash = `/p/${p.id}`; if (got) open('brought', { notes: got.notes, count: got.count }) } catch (e) { toast((e as Error).message, 'error') } setBusy('') }
+  const ok = async () => { if (!ready) return; setBusy('make'); try { const p = await api('POST', '/api/projects', { name: name.trim(), template: cat ? id : undefined, option: m ? opt : undefined, import: got?.id }); close(); location.hash = `/p/${p.id}`; if (got) open('brought', { notes: got.notes, count: got.count }) } catch (e) { toast((e as Error).message, 'error') } setBusy('') }
   const card = (x: More, c: string) => <button class={x === m ? 'on tall' : 'tall'} aria-pressed={x === m} onClick={() => choose(x, c)}><b>{x.name}</b><small>{x.about}</small></button>
   // A search looks through every tab, options and IB subjects included.
   const hits = word ? CATS.map(([c, n]) => [c, n, usable(c).filter((x) => `${x.name} ${x.about} ${x.group} ${x.options?.[1].map((o) => o[1]).join(' ') ?? ''}`.toLowerCase().includes(word))] as const).filter(([, , l]) => l.length) : [], ibHits = word ? TEMPLATES.filter((x) => `ib ${ibName(x)} ${x.subject}`.toLowerCase().includes(word)) : []
-  return <Modal wide title={bring ? 'Bring in a Google Doc' : 'New document'} foot={<><button onClick={close}>Cancel</button><button class="main" disabled={!ready} onClick={ok}>{busy === 'make' ? 'Creating…' : 'Create'}</button></>}>
-    {bring && <><label class="lab" for="gdoc">Google Docs link</label><div class="share"><input id="gdoc" class="grow" value={link} placeholder="https://docs.google.com/document/d/…" onInput={(e) => setLink(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && link.trim()) void fetchDoc() }} /><button disabled={!link.trim() || !!busy} onClick={() => void fetchDoc()}>Get it</button><button disabled={!!busy} onClick={() => pick.current!.click()}>Choose a Word file</button><input ref={pick} type="file" hidden accept=".docx" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) void fetchDoc(f); e.currentTarget.value = '' }} /></div>
-      {busy === 'read' ? <p class="hint">Reading the document…</p> : got ? <p class="hint good">Ready: {found(got.count)}{got.title ? `, from “${got.title}”` : ''}. Now pick what it is.</p> : <p class="hint">For a link, set sharing to “Anyone with the link”. To keep it private, use File, Download, Microsoft Word (.docx) in Google Docs and choose that file. Your original isn’t changed.</p>}</>}
+  return <Modal wide title={bring ? 'Bring in a document' : 'New document'} foot={<><button onClick={close}>Cancel</button><button class="main" disabled={!ready} onClick={ok}>{busy === 'make' ? 'Creating…' : 'Create'}</button></>}>
+    {bring && <><label class="lab" for="gdoc">Google Docs link</label><div class="share"><input id="gdoc" class="grow" value={link} placeholder="https://docs.google.com/document/d/…" onInput={(e) => setLink(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && link.trim()) void fetchDoc() }} /><button disabled={!link.trim() || !!busy} onClick={() => void fetchDoc()}>Get it</button><button disabled={!!busy} onClick={() => pick.current!.click()}>Choose a file</button><input ref={pick} type="file" hidden accept=".docx,.pdf" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) void fetchDoc(f); e.currentTarget.value = '' }} /></div>
+      {busy === 'read' ? <p class="hint">{said}</p> : got ? <p class="hint good">Ready: {found(got.count)}{got.title ? `, from “${got.title}”` : ''}. Now pick what it is.</p> : <p class="hint">A file can be Word (.docx) or PDF. If you have both, choose Word: a PDF loses the code for equations, so those come in as pictures. For a Google Docs link, set sharing to “Anyone with the link”, or download it as Word and choose that file. Your original isn’t changed.</p>}</>}
     <div class="pickbar"><div class="seg">{cats.map(([c, n]) => <button class={c === cat && !word ? 'on' : ''} aria-pressed={c === cat} onClick={() => go(c)}>{n}</button>)}</div><input type="search" placeholder="Find a template" aria-label="Find a template" value={find} onInput={(e) => { setFind(e.currentTarget.value); setId(''); suggest('') }} /></div>
     {word ? <div class="picks">{hits.map(([c, n, l]) => <section><h3>{n}</h3>{l.map((x) => card(x, c))}</section>)}{ibHits.length > 0 && <section><h3>IB</h3>{ibHits.map((x) => <button class={x === t ? 'on' : ''} aria-pressed={x === t} onClick={() => { setCat('ib'); setIb({ kind: x.kind, id: x.id }) }}><b>{ibName(x)}</b><small>{span(x)}</small></button>)}</section>}{!hits.length && !ibHits.length && <p class="hint">Nothing matches that. Try a journal, a subject, or a word such as letter.</p>}</div>
-      : cat === 'ib' ? <IbPicker {...{ kind, id, look, set: setIb }} />
+      : cat === 'ib' ? <IbPicker {...{ kind, id, set: setIb }} />
       : cat ? <div class="picks">{[...new Set(usable(cat as Cat).map((x) => x.group))].map((g) => <section><h3>{g}</h3>{usable(cat as Cat).filter((x) => x.group === g).map((x) => card(x, cat))}</section>)}</div>
       : <p class="hint top">{bring ? 'A plain layout with your title and text.' : 'A plain page with a title and one heading, for anything else.'}</p>}
     {m?.options && <label class="opt">{m.options[0]}<select value={opt} onChange={(e) => setOpt(e.currentTarget.value)}>{m.options[1].map(([o, n]) => <option value={o}>{n}</option>)}</select></label>}
@@ -377,20 +389,20 @@ function BroughtForm() { const d = dialog.value!; return <Modal title="Your docu
 
 /** Give a document that already exists the layout of an IA or EE. */
 function FormatForm() {
-  const now = findTemplate(build.value?.template), [kind, setKind] = useState<string>(now?.kind ?? 'ia'), [id, setId] = useState(now?.id ?? ''), [look, setLook] = useState<Look>('ib'), [add, setAdd] = useState(false), [src, setSrc] = useState<string>(), [busy, setBusy] = useState(false)
+  const now = findTemplate(build.value?.template), [kind, setKind] = useState<string>(now?.kind ?? 'ia'), [id, setId] = useState(now?.id ?? ''), [add, setAdd] = useState(false), [src, setSrc] = useState<string>(), [busy, setBusy] = useState(false)
   const file = root.value!, t = findTemplate(id)
   useEffect(() => { void openDoc(file).then((d) => setSrc(d.model.getValue())) }, [])
   const plan = useMemo(() => {
     if (!t || src === undefined) return
-    try { return { ok: formatDoc(src, t, { name: project.value!.name, look, loaded: [...(index.value?.packages ?? []), ...(index.value?.loaded ?? [])], headings: index.value?.outline.map((o) => o.title), addMissing: add, file, words: build.value?.words ? counted(build.value, t) : undefined }) } } catch (e) { return { no: (e as Error).message } }
-  }, [src, id, look, add, build.value?.words])
+    try { return { ok: formatDoc(src, t, { name: project.value!.name, loaded: [...(index.value?.packages ?? []), ...(index.value?.loaded ?? [])], headings: index.value?.outline.map((o) => o.title), addMissing: add, file, words: build.value?.words ? counted(build.value, t) : undefined }) } } catch (e) { return { no: (e as Error).message } }
+  }, [src, id, add, build.value?.words])
   const apply = async () => {
     if (!plan?.ok || !t) return
     setBusy(true)
     const d = await openDoc(file), was = d.model.getValue()
     if (was !== src) { setSrc(was); setBusy(false); return toast('The document changed just now. Look over the list again, then apply.') }
     const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : ''
-    if (await attempt(api('PUT', P('/upload') + q({ path: dir + 'ibstyle.sty' }), new Blob([style(t, look)])))) {
+    if (await attempt(api('PUT', P('/upload') + q({ path: dir + 'ibstyle.sty' }), new Blob([style(t)])))) {
       // Change only the parts that differ, so nobody else's cursor jumps, and leave one step to undo.
       const cut = (s: string) => s.search(/\\begin\s*\{document\}/), a = cut(was), b = cut(plan.ok.text), edits = [[was.slice(0, a), plan.ok.text.slice(0, b), 0], [was.slice(a), plan.ok.text.slice(b), a]] as const
       d.undo.stopCapturing()
@@ -408,7 +420,7 @@ function FormatForm() {
   }
   const o = plan?.ok
   return <Modal wide title="Format as IB work" foot={<><button onClick={close}>Cancel</button><button class="main" disabled={!o || busy} onClick={() => void apply()}>Format this document</button></>}>
-    <IbPicker {...{ kind, id, look, set: (x) => { if (x.kind !== undefined) setKind(x.kind); if (x.id !== undefined) setId(x.id); if (x.look) setLook(x.look) } }} />
+    <IbPicker {...{ kind, id, set: (x) => { if (x.kind !== undefined) setKind(x.kind); if (x.id !== undefined) setId(x.id) } }} />
     {plan?.no && <p class="hint warn">{plan.no}</p>}
     {!t && <p class="hint">Pick a subject to see what will change. Your writing stays as it is, and you can undo it.</p>}
     {o && <div class="plan"><div><h3>What changes</h3><ul class="plain">{o.done.map((x) => <li>{x}</li>)}</ul></div><div><h3>For you to check</h3>{o.check.length ? <ul class="plain">{o.check.map((x) => <li>{x}</li>)}</ul> : <p class="hint">Nothing.</p>}{o.missing.length > 0 || add ? <label class="check"><input type="checkbox" checked={add} onChange={(e) => setAdd(e.currentTarget.checked)} /> Add headings for parts it doesn’t seem to have: {o.missing.join(', ')}</label> : null}</div></div>}
@@ -437,6 +449,6 @@ function RulesForm() {
 export const counted = (b: { words?: { text: number; headers: number } }, t: Template) => (b.words?.text ?? 0) + (t.headers ? b.words?.headers ?? 0 : 0)
 
 export function Dialogs() {
-  const F = { figure: FigureForm, table: TableForm, equation: EquationForm, refer: ReferForm, cite: CiteForm, symbol: SymbolForm, ask: AskForm, confirm: ConfirmForm, share: ShareForm, overleaf: OverleafForm, settings: SettingsForm, history: HistoryForm, keys: KeysForm, new: NewForm, rules: RulesForm, soon: SoonForm, format: FormatForm, graph: GraphForm, check: CheckForm, setup: SetupForm, brought: BroughtForm, open: QuickOpen }[dialog.value?.name ?? '']
+  const F = { figure: FigureForm, table: TableForm, equation: EquationForm, refer: ReferForm, cite: CiteForm, symbol: SymbolForm, ask: AskForm, confirm: ConfirmForm, share: ShareForm, overleaf: OverleafForm, settings: SettingsForm, history: HistoryForm, keys: KeysForm, new: NewForm, rules: RulesForm, soon: SoonForm, format: FormatForm, graph: GraphForm, draw: DrawForm, points: PointsForm, check: CheckForm, setup: SetupForm, brought: BroughtForm, open: QuickOpen }[dialog.value?.name ?? '']
   return F ? <F key={dialog.value!.name} /> : null
 }

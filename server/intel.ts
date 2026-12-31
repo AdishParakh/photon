@@ -1,3 +1,4 @@
+import { fontOf, type Font } from '../shared/fonts.ts'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { findTool, toolEnv } from './config.ts'
@@ -9,7 +10,7 @@ export interface LabelInfo { key: string; file: string; line: number; number?: s
 export interface CiteInfo { key: string; type: string; title: string; author: string; year: string; journal: string; file: string; line: number; number?: number }
 export interface DocIndex {
   root: string; files: string[]; outline: OutlineItem[]; labels: LabelInfo[]; cites: CiteInfo[]
-  macros: Record<string, string>; packages: string[]; numericCites: boolean; font: 'pagella' | 'times' | 'cm' | 'palatino' | 'sans'
+  macros: Record<string, string>; packages: string[]; numericCites: boolean; font: Font['live']; pick?: string
   fontSize: number; twoColumn: boolean; loaded: string[]; targets: Target[]; bibFiles: string[]
 }
 /** Something that could be referred to but has no label yet, and where a label would go. */
@@ -164,7 +165,9 @@ export async function buildIndex(p: Project, root: string, aux: string, used: st
 
   const cls = /\\documentclass(?:\[[^\]]*\])?\s*\{([^}]+)\}/.exec(preamble)?.[1] ?? ''
   ix.numericCites = /numeric|ieee|phys|nature|science|numbers/.test(opts) || (!opts && !ix.packages.includes('natbib') && !/aastex|mnras/.test(cls))
-  if (ix.packages.some((x) => /tgpagella|newpx|mathpazo|palatino/.test(x))) ix.font = 'pagella'
+  const chosen = fontOf(preamble)
+  if (chosen) { ix.font = chosen.live; ix.pick = chosen.id }
+  else if (ix.packages.some((x) => /tgpagella|newpx|mathpazo|palatino/.test(x))) ix.font = 'pagella'
   else if (ix.packages.some((x) => /tgtermes|newtx|mathptmx|^times$/.test(x)) || /aastex|mnras|IEEEtran/.test(cls)) ix.font = 'times'
   else if (/\\familydefault\s*\}\s*\{\s*\\sfdefault/.test(preamble)) ix.font = 'sans'
   macros(preamble, ix.macros)

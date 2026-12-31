@@ -9,7 +9,8 @@ import { docFor, findTemplate } from '../../shared/ib'
 import { counted, Dialogs, Modal } from './dialogs'
 import { Home } from './home'
 import { Icon } from './icons'
-import { comment, heading, list, styleOf, surrounding, wrap } from './insert'
+import { comment, heading, list, restyle, styleOf, surrounding, wrap } from './insert'
+import { FONTS } from '../../shared/fonts'
 import { hovers, problems } from './latex'
 import { startCourse } from './lessons'
 import { LiveOverlay } from './live'
@@ -164,12 +165,15 @@ const Big = ({ n, i, f, k }: { n: string; i: string; f: () => void; k?: string }
 const Small = ({ n, f, children }: { n: string; f: () => void; children: any }) => <button class="small" disabled={readOnly()} title={n} aria-label={n} onMouseDown={(e) => e.preventDefault()} onClick={f}>{children}</button>
 function Ribbon() {
   const ed = active.value?.endsWith('.tex'), ro = !canEdit.value || !ed, c = context.value
+  const ix = index.value, pt = ix?.fontSize ?? 10, whole = ro || !root.value
   void cursor.value
   const style = ed && editor?.getModel() ? styleOf(editor.getModel()!, cursor.value.line) : ''
   return <div class="ribbon" role="toolbar" aria-label="Formatting">
-    <div class="grp"><select aria-label="Style" disabled={ro} value={style} onChange={(e) => heading(e.currentTarget.value)}><option value="">Normal text</option>{index.value?.outline.some((o) => o.level === 1) && <option value="chapter">Chapter</option>}<option value="section">Heading</option><option value="subsection">Subheading</option><option value="subsubsection">Small heading</option></select>
+    <div class="grp"><div class="pickers"><select aria-label="Style" disabled={ro} value={style} onChange={(e) => heading(e.currentTarget.value)}><option value="">Normal text</option>{index.value?.outline.some((o) => o.level === 1) && <option value="chapter">Chapter</option>}<option value="section">Heading</option><option value="subsection">Subheading</option><option value="subsubsection">Small heading</option></select>
+        <select aria-label="Font" title="Font for the whole document" disabled={whole} value={ix?.pick ?? ''} onChange={(e) => void restyle({ font: e.currentTarget.value })}><option value="">Default font</option>{FONTS.map((f) => <option value={f.id}>{f.name}{f.note ? ` (${f.note})` : ''}</option>)}</select>
+        <select class="size" aria-label="Text size" title="Text size for the whole document, in points" disabled={whole} value={String(pt)} onChange={(e) => void restyle({ size: +e.currentTarget.value })}>{[...new Set([10, 11, 12, pt])].sort((a, b) => a - b).map((n) => <option value={String(n)}>{n} pt</option>)}</select></div>
       <div class="set"><Small n="Bold (⌘B)" f={() => wrap('textbf')}><b>B</b></Small><Small n="Italic (⌘I)" f={() => wrap('textit')}><i>I</i></Small><Small n="Underline (⌘U)" f={() => wrap('underline')}><u>U</u></Small><Small n="Bullet list" f={() => list('itemize')}><Icon n="ul" /></Small><Small n="Numbered list" f={() => list('enumerate')}><Icon n="ol" /></Small><Small n="Turn into a comment, or back (⌘/)" f={comment}><span class="pct">%</span></Small></div></div>
-    <div class="grp"><Big n="Equation" i="eq" k="⌘E" f={() => open('equation')} /><Big n="Symbol" i="sym" f={() => open('symbol', { math: inMath() })} /><Big n="Figure" i="figure" f={() => open('figure')} /><Big n="Table" i="table" f={() => open('table')} /><Big n="Graph" i="graph" f={() => open('graph')} /></div>
+    <div class="grp"><Big n="Equation" i="eq" k="⌘E" f={() => open('equation')} /><Big n="Symbol" i="sym" f={() => open('symbol', { math: inMath() })} /><Big n="Figure" i="figure" f={() => open('figure')} /><Big n="Table" i="table" f={() => open('table')} /><Big n="Graph" i="graph" f={() => open('graph')} /><Big n="Drawing" i="draw" f={() => open('draw')} /></div>
     <div class="grp"><Big n="Refer to" i="ref" k="⌘⇧R" f={() => open('refer')} /><Big n="Cite" i="cite" k="⌘⇧C" f={() => open('cite')} /><Big n="Footnote" i="foot" f={() => { const s = editor!.getSelection()!; editor!.setPosition(s.getEndPosition()); wrap0('\\footnote{$1}$0') }} /><Big n="Link" i="link" f={() => open('ask', { title: 'Add a link', label: 'Web address', action: 'Add link', value: 'https://', ok: async (v: string) => { const { ensurePackage } = await import('./insert'); if (!/^https?:\/\/\S+\.\S+/.test(v)) throw new Error('Enter a full web address, starting with https://'); await ensurePackage('hyperref', '\\usepackage[hidelinks]{hyperref}'); dialog.value = undefined; wrap0(`\\\\href{${v.replace(/([%#])/g, '\\\\$1')}}{\${1:link text}}$0`) } })} /></div>
     <div class="grp">{findTemplate(build.value?.template) && <button class="big" disabled={!root.value || !canEdit.value} title="Give this document the layout of a subject’s IA or EE" onClick={() => open('format')}><Icon n="files" s={20} /><span>IB format</span></button>}<button class="big" disabled={!root.value} title="Look for anything to fix before you hand it in" onClick={() => open('check')}><Icon n="check" s={20} /><span>Check</span></button></div>
     {c && !ro && <div class="grp ctx"><button class="btn" onMouseDown={(e) => e.preventDefault()} onClick={() => open(c.kind, { edit: { from: c.from, to: c.to } })}><Icon n="edit" s={15} /> Edit this {c.kind}</button></div>}

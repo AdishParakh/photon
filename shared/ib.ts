@@ -284,54 +284,17 @@ export const docFor = (t: Template, root: string) => t.docs.find((d) => root.rep
 
 const tex = (s: string) => s.replace(/([&%$#_])/g, '\\$1').replace(/’/g, "'").replace(/“/g, '``').replace(/”/g, "''")
 
-/** Two looks. Both follow the same rules; "adish" is modelled on Adish Parakh's own IAs and EE. */
-export type Look = 'ib' | 'adish'
-export const LOOKS: [Look, string, string][] = [['ib', 'IB standard', 'Arial-style font, plain cover'], ['adish', 'Adish edition', 'Palatino-style font, ruled title page']]
 const label = (t: Template) => (t.kind === 'ee' ? 'Extended essay' : t.kind === 'ia' ? 'Internal assessment' : '')
-/** The tall cover is for a title, a question and a few details. Longer lists, such as Economics, get a table. */
-const tall = (t: Template) => t.fields.length <= 4
-export function fieldsOf(t: Template, look: Look): Template['fields'] {
-  if (look === 'ib' || t.id === 'tok-essay' || !tall(t)) return t.fields
-  return [...(t.question ? [['Research question', 'question', t.question] as [string, string, string]] : []), ...t.fields, ['Session', 'session', 'May 2027']]
-}
-
-const BIB: Record<Look, Record<Template['cite'], string>> = {
-  ib: { numeric: 'style=numeric-comp, sorting=none', apa: 'style=apa', mla: 'style=mla', notes: 'style=verbose-ibid' },
-  adish: { numeric: 'style=ieee, sorting=none, urldate=long', apa: 'style=authoryear, dashed=false, maxcitenames=2, giveninits=true, uniquename=init, urldate=long', mla: 'style=mla', notes: 'style=verbose-ibid' },
-}
+const BIB: Record<Template['cite'], string> = { numeric: 'style=numeric-comp, sorting=none', apa: 'style=apa', mla: 'style=mla', notes: 'style=verbose-ibid' }
 const r2 = String.raw
-const FONT: Record<Look, string> = {
-  ib: r2`% The IB asks for a font such as Arial, at 11 points or more. For a serif font, delete the next three lines.
-\@ifpackageloaded{fontspec}{\setsansfont{TeX Gyre Heros}}{\RequirePackage[T1]{fontenc}\RequirePackage{tgheros}}
-\renewcommand{\familydefault}{\sfdefault}
-\normalfont`,
-  adish: r2`\@ifpackageloaded{fontspec}{\setmainfont{TeX Gyre Pagella}}{\RequirePackage[T1]{fontenc}\RequirePackage{tgpagella}}
-\RequirePackage{microtype}
-\normalfont`,
-}
-const HEAD: Record<Look, string> = {
-  ib: '',
-  adish: r2`\@ifpackageloaded{titlesec}{}{\RequirePackage{titlesec}}
-\titleformat{\section}{\normalfont\Large\bfseries\setstretch{1.15}}{\thesection}{1em}{}
-\titleformat{\subsection}{\normalfont\large\bfseries\setstretch{1.15}}{\thesubsection}{1em}{}
-\titleformat{\subsubsection}{\normalfont\normalsize\bfseries\setstretch{1.15}}{\thesubsubsection}{1em}{}
-\titlespacing*{\section}{0pt}{1.6em}{0.3em}
-\titlespacing*{\subsection}{0pt}{1.1em}{0.2em}
-\titlespacing*{\subsubsection}{0pt}{0.8em}{0.1em}
-\RequirePackage{etoolbox}
-\AtBeginEnvironment{table}{\setstretch{1.1}\renewcommand{\arraystretch}{1.25}}
-\RequirePackage{enumitem}
-\setlist{itemsep=0.2em, topsep=0.4em}
-`,
-}
 
-function front(t: Template, look: Look): string {
-  const F = fieldsOf(t, look), rows = (sc: string) => F.map(([l, m]) => r2`    ${sc}{${tex(l)}} & \csname ib${m}\endcsname \\`).join('\n')
-  const toc = t.contents ? r2`  {\pagenumbering{roman}\pagestyle{empty}\setlength{\parskip}{0pt}${look === 'adish' ? r2`\setstretch{1.4}` : r2`\singlespacing`}\tableofcontents\thispagestyle{empty}\clearpage}\pagestyle{plain}%
+function front(t: Template): string {
+  const F = t.fields, rows = (sc: string) => F.map(([l, m]) => r2`    ${sc}{${tex(l)}} & \csname ib${m}\endcsname \\`).join('\n')
+  const toc = t.contents ? r2`  {\pagenumbering{roman}\pagestyle{empty}\setlength{\parskip}{0pt}\singlespacing\tableofcontents\thispagestyle{empty}\clearpage}\pagestyle{plain}%
 ` : ''
   const open = r2`\newcommand{\frontpage}{\hypersetup{pageanchor=false}%
 `, shut = toc + r2`  \pagenumbering{arabic}\hypersetup{pageanchor=true}}`
-  if (t.id === 'tok-essay' || (look === 'ib' && t.front === 'block')) return r2`\newcommand{\frontpage}{%
+  if (t.id === 'tok-essay' || t.front === 'block') return r2`\newcommand{\frontpage}{%
   {\singlespacing\centering{\Large\bfseries \@title\par}\vspace{0.8em}
 ${F.map(([l, m]) => r2`  \textbf{${tex(l)}:} \csname ib${m}\endcsname\par`).join('\n')}
   \vspace{1.2em}}}`
@@ -341,41 +304,15 @@ ${rows(sc)}
   \end{tabular}\par
   \end{titlepage}
 `
-  if (look === 'ib') return open + r2`  \begin{titlepage}\centering\singlespacing
+  return open + r2`  \begin{titlepage}\centering\singlespacing
   \vspace*{4cm}
   {\LARGE\bfseries \@title\par}
   \vspace{2cm}
 ` + table('\\textbf') + shut
-  const caps = r2`\newcommand{\ib@label}[1]{{\small\textls[120]{\MakeUppercase{#1}}\par}}
-`
-  if (!tall(t)) return caps + open + r2`  \begin{titlepage}\centering\setstretch{1.3}\setlength{\parskip}{0pt}\setlength{\parindent}{0pt}
-  \vspace*{2cm}
-  \rule{\linewidth}{0.6pt}\par\vspace{0.3cm}
-  {\Large \@title\par}\vspace{0.3cm}
-  \rule{\linewidth}{0.6pt}\par
-  \vspace{1.6cm}
-` + table('\\textsc') + shut
-  const q = F.some((f) => f[1] === 'question')
-  return caps + open + r2`  \begin{titlepage}\centering\setstretch{1.3}\setlength{\parskip}{0pt}\setlength{\parindent}{0pt}
-  \vspace*{1cm}
-  \ib@label{${tex(t.fields.some((f) => f[1] === 'subject') ? '\\ibsubject' : t.subject)}}
-${label(t) ? `  \\ib@label{${label(t)}}\n` : ''}  \vspace{4cm}
-  \rule{\textwidth}{0.6pt}\par\vspace{0.5cm}
-  \ib@label{Title}\vspace{0.35cm}
-  \parbox{0.8\textwidth}{\centering\large \@title\par}\par
-  \vspace{0.5cm}\rule{\textwidth}{0.6pt}\par
-  \vspace{1.6cm}
-${q ? r2`  \ib@label{Research question}\vspace{0.35cm}
-  \parbox{0.8\textwidth}{\centering\itshape \ibquestion\par}\par
-` : ''}  \vfill
-${F.filter(([, m]) => m !== 'question' && m !== 'subject').map(([l, m]) => m === 'session' ? r2`  \ib@label{\ibsession}` : r2`  {\small\textls[120]{\MakeUppercase{${tex(l)}:}} \ib${m}\par}`).join('\n')}
-  \vspace*{1cm}
-  \end{titlepage}
-` + shut
 }
 
 /** The page layout. It copes with being loaded after a document's own packages, so it can restyle something that already exists. */
-export function style(t: Template, look: Look = 'ib'): string {
+export function style(t: Template): string {
   return r2`% Page layout for this document, made by Photon. You shouldn't need to change it.
 \NeedsTeXFormat{LaTeX2e}
 \ProvidesPackage{ibstyle}
@@ -387,15 +324,18 @@ export function style(t: Template, look: Look = 'ib'): string {
 \ProcessOptions\relax
 \RequirePackage{geometry}
 \geometry{a4paper, margin=2.54cm}
-${FONT[look]}
+% The IB asks for a font such as Arial, at 11 points or more. The Font menu in Photon changes it.
+\@ifpackageloaded{fontspec}{\setsansfont{TeX Gyre Heros}}{\RequirePackage[T1]{fontenc}\RequirePackage{tgheros}}
+\renewcommand{\familydefault}{\sfdefault}
+\normalfont
 \RequirePackage{amsmath, amssymb}
 \RequirePackage{graphicx, booktabs, array, xcolor}
 \RequirePackage{caption}
-\captionsetup{font=small, labelfont=bf${look === 'adish' ? ', labelsep=period' : ''}}
+\captionsetup{font=small, labelfont=bf}
 \RequirePackage{setspace, lastpage}
 \RequirePackage{csquotes}
-${HEAD[look]}${t.group === 'Sciences' ? '\\RequirePackage{siunitx}\n\\sisetup{separate-uncertainty=true}\n' : ''}${/chemistry/.test(t.id) ? '\\@ifpackageloaded{mhchem}{}{\\RequirePackage[version=4]{mhchem}}\n' : ''}${/economics/.test(t.id) ? '\\RequirePackage{tikz}\n' : ''}${/computer/.test(t.id) ? '\\RequirePackage{listings}\n\\lstset{basicstyle=\\ttfamily\\small, keywordstyle={}, breaklines=true, frame=single}\n' : ''}\ifibbib
-  \@ifpackageloaded{biblatex}{}{\RequirePackage[backend=biber, ${BIB[look][look === 'adish' && t.group === 'Mathematics' ? 'apa' : t.cite]}]{biblatex}${t.cite === 'notes' ? r2`
+${t.group === 'Sciences' ? '\\RequirePackage{siunitx}\n\\sisetup{separate-uncertainty=true}\n' : ''}${/chemistry/.test(t.id) ? '\\@ifpackageloaded{mhchem}{}{\\RequirePackage[version=4]{mhchem}}\n' : ''}${/economics/.test(t.id) ? '\\RequirePackage{tikz}\n' : ''}${/computer/.test(t.id) ? '\\RequirePackage{listings}\n\\lstset{basicstyle=\\ttfamily\\small, keywordstyle={}, breaklines=true, frame=single}\n' : ''}\ifibbib
+  \@ifpackageloaded{biblatex}{}{\RequirePackage[backend=biber, ${BIB[t.cite]}]{biblatex}${t.cite === 'notes' ? r2`
   \AtBeginDocument{\let\cite\footcite \let\parencite\footcite}% citations go in footnotes
   ` : ''}}
 \fi
@@ -404,35 +344,36 @@ ${HEAD[look]}${t.group === 'Sciences' ? '\\RequirePackage{siunitx}\n\\sisetup{se
 ${t.group === 'Mathematics' ? r2`\@ifundefined{proof}{\RequirePackage{amsthm}}{}
 \@ifundefined{theorem}{\newtheorem{theorem}{Theorem}}{}
 \@ifundefined{definition}{\theoremstyle{definition}\newtheorem{definition}{Definition}}{}
-` : ''}${{ single: '\\singlespacing\n', onehalf: '\\onehalfspacing\n', double: '\\doublespacing\n' }[t.spacing]}${look === 'adish' ? '\\setlength{\\parindent}{1.25cm}\n\\setlength{\\parskip}{0.5em}' : '\\setlength{\\parindent}{0pt}\n\\setlength{\\parskip}{0.6em}'}
+` : ''}${{ single: '\\singlespacing\n', onehalf: '\\onehalfspacing\n', double: '\\doublespacing\n' }[t.spacing]}\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.6em}
 \pagestyle{plain}
 % Grey notes that tell you what goes where. \usepackage[nohints]{ibstyle} hides them all.
 \newcommand{\hint}[1]{\ifhints{\par\noindent\small\color{black!55}#1\par}\fi}
-${front(t, look)}
+${front(t)}
 `
 }
 
 export const FILL = '% ----- Fill these in -----'
-export const magic = (t: Template, look: Look) => `% !Photon template = ${t.id}${look === 'ib' ? '' : `, ${look}`}`
-export const fieldLines = (t: Template, look: Look, have: Record<string, string> = {}) => fieldsOf(t, look).map(([, m, v]) => `\\newcommand{\\ib${m}}{${have[m] ?? v}}`).join('\n')
+export const magic = (t: Template) => `% !Photon template = ${t.id}`
+export const fieldLines = (t: Template, have: Record<string, string> = {}) => t.fields.map(([, m, v]) => `\\newcommand{\\ib${m}}{${have[m] ?? v}}`).join('\n')
 export const counterLines = (t: Template) => `%TC:macro \\hint [ignore]${t.id === 'ia-classical-languages' ? '\n%TC:envir quote 0 ignore' : ''}`
 export const FRONT = '%TC:ignore\n\\frontpage\n%TC:endignore'
 export const sectionTex = ([h, hint, x]: [string, string, string?]) => `${h ? `\\section{${tex(h)}}\n` : ''}\\hint{${tex(hint)}}\n${x ? '\n' + x + '\n' : ''}`
 
 /** Every file a new document starts with. With `from`, that text takes the place of the template's sections. */
-export function files(t: Template, name: string, look: Look = 'ib', from?: { title?: string; body: string; extra?: string }): Record<string, string> {
-  const out: Record<string, string> = { 'ibstyle.sty': style(t, look), 'references.bib': '% Your sources. Press Cite, then "Add a new source", and Photon fills this in for you.\n' }
-  const asked = fieldsOf(t, look).some((f) => f[1] === 'question')
+export function files(t: Template, name: string, from?: { title?: string; body: string; extra?: string }): Record<string, string> {
+  const out: Record<string, string> = { 'ibstyle.sty': style(t), 'references.bib': '% Your sources. Press Cite, then "Add a new source", and Photon fills this in for you.\n' }
+  const asked = t.fields.some((f) => f[1] === 'question')
   for (const d of from ? t.docs.slice(0, 1) : t.docs) {
     const title = from ? from.title || tex(name) : (asked ? undefined : t.question) ?? (t.id === 'tok-essay' ? 'Copy the prescribed title here, word for word' : tex(d.label ?? name))
-    out[`${d.file}.tex`] = `${magic(t, look)}
+    out[`${d.file}.tex`] = `${magic(t)}
 \\documentclass[a4paper, ${t.size}pt]{article}
 \\usepackage[hints]{ibstyle} % change hints to nohints to hide the grey notes
 ${from?.extra ? from.extra + '\n' : ''}\\addbibresource{references.bib}
 
 ${FILL}
 \\title{${title}}
-${fieldLines(t, look)}
+${fieldLines(t)}
 
 ${counterLines(t)}
 \\begin{document}
@@ -440,7 +381,7 @@ ${FRONT}
 
 ${from ? from.body + '\n' : d.sections.map(sectionTex).join('\n')}
 %TC:ignore
-\\printbibliography[title={${t.cite === 'mla' ? 'Works cited' : t.cite === 'apa' || look === 'adish' ? 'References' : 'Bibliography'}}]
+\\printbibliography[title={${t.cite === 'mla' ? 'Works cited' : t.cite === 'apa' ? 'References' : 'Bibliography'}}]
 %TC:endignore
 
 \\end{document}

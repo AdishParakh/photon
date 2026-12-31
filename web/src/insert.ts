@@ -1,3 +1,4 @@
+import { withFont, withSize } from '../../shared/fonts'
 import { api, q } from './api'
 import { docs, editor, go, jump, openDoc } from './docs'
 import { blockAt } from './live'
@@ -102,6 +103,26 @@ export function list(env: 'itemize' | 'enumerate') {
   edit(r, `\\begin{${env}}\n${items.map((x) => `  \\item ${x}`).join('\n')}\n\\end{${env}}`)
 }
 export function comment() { void editor?.getAction('editor.action.commentLine')?.run() }
+
+/** Change the font or text size of the whole document. */
+export async function restyle(want: { font?: string; size?: number }) {
+  const r = root.value, ix = index.value
+  if (!r) return
+  try {
+    const d = await openDoc(r), was = d.model.getValue()
+    if (d.readOnly) return
+    const now = want.font !== undefined ? withFont(was, want.font, [...(ix?.packages ?? []), ...(ix?.loaded ?? [])]) : withSize(was, want.size!)
+    if (now === was) return
+    let i = 0, j = 0
+    while (i < was.length && was[i] === now[i]) i++
+    while (j < was.length - i && j < now.length - i && was[was.length - 1 - j] === now[now.length - 1 - j]) j++
+    d.undo.stopCapturing()
+    d.model.pushEditOperations([], [{ range: monaco.Range.fromPositions(d.model.getPositionAt(i), d.model.getPositionAt(was.length - j)), text: now.slice(i, now.length - j) }], () => null)
+    d.undo.stopCapturing()
+    if (index.value) index.value = want.font !== undefined ? { ...index.value, pick: want.font || undefined } : { ...index.value, fontSize: want.size! }
+  } catch (e) { toast((e as Error).message, 'error') }
+  editor?.focus()
+}
 
 /** Put `line` in the preamble unless the package is already loaded, by this document or by its class. */
 export async function ensurePackage(name: string, line = `\\usepackage{${name}}`): Promise<boolean> {

@@ -4,6 +4,7 @@ import { fill, findMore } from '../shared/templates.ts'
 import { lookup } from './lookup.ts'
 import { Setup } from './setup.ts'
 import { fromDocx, googleDoc, type Imported } from './docx.ts'
+import { readPdf } from './pdf.ts'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import http from 'node:http'
@@ -397,15 +398,23 @@ export class App {
       if (!f) throw new HttpError(404, 'There’s no picture of this document yet.')
       c.res.setHeader('Content-Type', 'application/pdf'); c.res.end(await fsp.readFile(f.file))
     })
+    const keep = (who: string, doc: Imported) => {
+      for (const [k, v] of this.imports) if (v.who === who || Date.now() - v.at > 1800e3) this.imports.delete(k)
+      const id = newId()
+      this.imports.set(id, { who, at: Date.now(), doc })
+      return { id, title: doc.title.replace(/\\([&%$#_{}])/g, '$1').replace(/\\[a-zA-Z]+\s*|[{}$]/g, '').slice(0, 200), count: doc.count, notes: doc.notes }
+    }
     // A Word file, or a link to a Google Doc, turned into LaTeX and kept for a while until a project is made from it.
     A('POST', '/api/import', async (c) => {
       if (!c.who || c.who.kind === 'guest') throw new HttpError(403, 'Sign in to bring in a document.')
       const link = c.url.searchParams.has('link')
       const doc = await fromDocx(link ? await googleDoc(String((await c.json()).link ?? '')) : await c.body(100e6)).catch((e) => { throw e instanceof HttpError ? e : new HttpError(400, 'That document couldn’t be read. In Google Docs, use File, Download, Microsoft Word (.docx), and try that file.') })
-      for (const [k, v] of this.imports) if (v.who === c.who.id || Date.now() - v.at > 1800e3) this.imports.delete(k)
-      const id = newId()
-      this.imports.set(id, { who: c.who.id, at: Date.now(), doc })
-      return { id, title: doc.title.replace(/\\[a-zA-Z]+\s*|[{}$]/g, '').slice(0, 200), count: doc.count, notes: doc.notes }
+      return keep(c.who.id, doc)
+    })
+    // The same for a PDF. The app reads it, and sends the text and where it sits on the page.
+    A('POST', '/api/import/pdf', async (c) => {
+      if (!c.who || c.who.kind === 'guest') throw new HttpError(403, 'Sign in to bring in a document.')
+      return keep(c.who.id, readPdf(await c.body(150e6)))
     })
     A('POST', '/api/projects', async (c) => {
       const b = await c.json()
@@ -429,7 +438,7 @@ export class App {
       await fsp.mkdir(dir, { recursive: true })
       if (t || from || more) {
         const opt = more?.options?.[1].find(([o]) => o === b.option)?.[0]
-        const made: Record<string, string | Buffer> = { ...(more ? (from ? fill(more, name, opt, from.doc) : more.make(name, opt)) : t ? files(t, name, b.look === 'adish' ? 'adish' : 'ib', from?.doc) : plain(name, from!.doc)), ...from?.doc.files }
+        const made: Record<string, string | Buffer> = { ...(more ? (from ? fill(more, name, opt, from.doc) : more.make(name, opt)) : t ? files(t, name, from?.doc) : plain(name, from!.doc)), ...from?.doc.files }
         for (const [f, data] of Object.entries(made)) { await fsp.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fsp.writeFile(path.join(dir, f), data) }
         if (b.import) this.imports.delete(String(b.import))
       }

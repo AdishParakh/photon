@@ -7,6 +7,7 @@ import type { Finding, Report } from '../../shared/check'
 import { equation, fit, gradients, graphTex, parseData, plusMinus, range, readGraph, withUncertainty, type Graph, type Kind } from '../../shared/fit'
 import { api, q } from './api'
 import { Modal } from './dialogs'
+import { GraphTabs } from './draw'
 import { docs, editor, go } from './docs'
 import { ensurePackage, insertBlock, replaceLines, safe, uniqueLabel } from './insert'
 import { monaco } from './monaco'
@@ -20,7 +21,7 @@ const FITS: [Kind, string][] = [['linear', 'Straight line'], ['quadratic', 'Quad
 export function GraphForm() {
   const edit = dialog.value!.edit as { from: number; to: number } | undefined
   const was = useMemo(() => { const m = edit && active.value && docs.get(active.value)?.model; return m ? readGraph(m.getValueInRange({ startLineNumber: edit!.from, startColumn: 1, endLineNumber: edit!.to, endColumn: 1e6 })) : undefined }, [])
-  const [g, setG] = useState<Graph>(was ?? { data: '', x: '', y: '', caption: '', kind: 'linear', bars: true, extremes: false, equation: true, zero: false, dx: '', dy: '' })
+  const [g, setG] = useState<Graph>(was ?? dialog.value!.start ?? { data: '', x: '', y: '', caption: '', kind: 'linear', bars: true, extremes: false, equation: true, zero: false, dx: '', dy: '' })
   const set = (x: Partial<Graph>) => setG({ ...g, ...x })
   const d = useMemo(() => parseData(g.data), [g.data]), p = withUncertainty(g, d.points), sure = p.some((k) => k.dx || k.dy), f = p.length > 1 ? fit(p, g.kind) : undefined, ex = g.kind === 'linear' ? gradients(p) : undefined
   const typed = (v: string) => { const h = parseData(v).heads, first = !g.data.trim(); set({ data: v, ...(h.length > 1 && (first || !g.x) ? { x: h[0] } : {}), ...(h.length > 1 && (first || !g.y) ? { y: h[1] } : {}) }) }
@@ -28,6 +29,7 @@ export function GraphForm() {
   const put = async () => { await ensurePackage('pgfplots', '\\usepackage{pgfplots}\n\\pgfplotsset{compat=1.18}'); const t = graphTex(g, safe, g.label ?? uniqueLabel('fig', g.caption || `${g.y} ${g.x}`)); edit ? replaceLines(edit.from, edit.to, t) : insertBlock(t); close() }
   const why = p.length > 1 && !f && g.kind !== 'none' ? (g.kind === 'power' ? 'A power law needs every x and y to be above zero.' : g.kind === 'exponential' ? 'An exponential curve needs every y to be above zero.' : 'That line needs more points with different x values.') : ''
   return <Modal wide title={edit ? 'Edit this graph' : 'Draw a graph from data'} foot={<><button onClick={close}>Cancel</button><button class="main" disabled={!ok} onClick={() => void put()}>{edit ? 'Update graph' : 'Insert graph'}</button></>}>
+    {!edit && <GraphTabs on="graph" />}
     <div class="cols graph"><div>
       <label class="lab" for="gdata">Data</label>
       <textarea id="gdata" class="mono" rows={9} spellcheck={false} value={g.data} placeholder={'Paste columns from a spreadsheet, or type them:\n\nx, y\n0.2, 0.90\n0.4, 1.27\n0.6, 1.55'} onInput={(e) => typed(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Escape') e.currentTarget.blur() }} />

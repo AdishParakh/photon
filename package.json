@@ -1,7 +1,7 @@
 {
   "name": "photon",
   "productName": "Photon",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A live, collaborative LaTeX editor for the desktop and the browser",
   "license": "MIT",
   "author": "Adish Parakh",

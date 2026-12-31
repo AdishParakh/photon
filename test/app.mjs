@@ -17,7 +17,7 @@ const reachable = async (where) => assert.deepEqual(await page.evaluate(() => {
 }), [], 'macOS would swallow clicks here: ' + where)
 let failed = false
 try {
-  await reachable('start screen'); await page.getByText('Bring in a Google Doc').click(); await page.waitForTimeout(200); await reachable('Google Doc dialog'); await page.keyboard.press('Escape')
+  await reachable('start screen'); await page.getByText('Bring in a document').click(); await page.waitForTimeout(200); await reachable('bring in a document dialog'); await page.keyboard.press('Escape')
   await page.getByText('New document').click(); await page.waitForTimeout(200); await reachable('new document dialog'); await btn('Study').click(); await page.locator('.picks button', { hasText: 'Lab report' }).click()
   assert.ok(await page.locator('.picks').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), 'the template list scrolls sideways')
   await btn('Create').click(); await page.waitForSelector('.page canvas', { timeout: 60000 }); await settled(60000); done('a new document builds'); await reachable('project')
@@ -30,6 +30,12 @@ try {
   await ribbon('Graph'); await page.locator('#gdata').fill('Length (m)\tPeriod (s)\t\t\n0.2\t0.90\t0.01\t0.03\n0.4\t1.27\t0.01\t0.03\n0.6\t1.55\t0.01\t0.04\n0.8\t1.79\t0.01\t0.04\n1.0\t2.01\t0.01\t0.05')
   await page.locator('#gcap').fill('Period against length'); assert.match(await page.locator('.facts').innerText(), /1\.4 ± 0\.1/); await btn('Insert graph').click()
   await until(() => /Photon graph:/.test(read()), 'the graph is saved'); assert.ok(read().indexOf('\\addplot') < read().indexOf('\\printbibliography')); await page.waitForTimeout(800); await settled(60000); done('a graph goes in before the references')
+
+  const sketch = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 800; c.height = 400; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 800, 400); g.lineWidth = 5; g.strokeRect(50, 80, 220, 140); g.beginPath(); g.arc(620, 150, 80, 0, 7); g.stroke(); g.font = 'italic 34px serif'; g.fillStyle = '#000'; g.fillText('m', 145, 160); return c.toDataURL().split(',')[1] })
+  const end = read().split('\n').findIndex((l) => /\\printbibliography/.test(l)); await page.locator('.monaco-editor').first().click({ position: { x: 300, y: 300 } }); await page.keyboard.press('Control+g'); await page.waitForTimeout(300); await page.keyboard.type(String(end)); await page.keyboard.press('Enter')
+  await ribbon('Drawing'); await page.locator('.bigdrop input').setInputFiles({ name: 'sketch.png', mimeType: 'image/png', buffer: Buffer.from(sketch, 'base64') }); await page.locator('.todos input').first().fill('$m$'); await reachable('drawing dialog')
+  await page.locator('#dcap').fill('A box and a ball'); await btn('Insert drawing').click(); await until(() => /Photon drawing:/.test(read()), 'the drawing is saved'); for (const x of [/rectangle/, /ellipse/, /\{\$m\$\}/]) assert.match(read(), x); await page.waitForTimeout(800); await settled(60000); assert.match(await page.locator('.status').innerText(), /No errors/); done('a picture turns into a drawing')
+  await page.getByLabel('Font', { exact: true }).selectOption('times'); await until(() => /Photon font: times/.test(read()), 'the font is saved'); await page.waitForTimeout(800); await settled(60000); assert.match(await page.locator('.status').innerText(), /No errors/); done('the font changes')
 
   await page.locator('.monaco-editor').first().click({ position: { x: 300, y: 300 } }); await page.keyboard.press('Meta+ArrowDown'); await page.getByText('Edit this figure').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
   const near = (await read()).split('\n').findIndex((l) => /\\end\{figure\}/.test(l)) + 1
