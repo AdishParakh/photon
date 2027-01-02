@@ -18,6 +18,8 @@ function live(s: string, re: RegExp): RegExpExecArray | undefined {
 }
 const comment = (s: string) => s.split('\n').map((l) => (l.trim() ? `% ${l}` : l)).join('\n')
 const words = (s: string) => new Set(s.toLowerCase().replace(/\\[a-z]+/g, ' ').match(/[a-z]{4,}/g) ?? [])
+/** A name as somebody typed it, with the signs that mean something to LaTeX made to print. */
+const typed = (s: string) => s.replace(/[&%$#_{}^~\\]/g, (c) => ({ '^': '\\textasciicircum{}', '~': '\\textasciitilde{}', '\\': '\\textbackslash{}' })[c] ?? `\\${c}`)
 const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const list = (x: string[]) => (x.length < 2 ? x.join('') : `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`)
 
@@ -96,7 +98,7 @@ export function formatDoc(src: string, t: Template, o: FormatOptions): Formatted
     if (/^0?$/.test(have.wordtotal ?? '')) { if (o.words) have.wordtotal = String(o.words) }
     else if (o.words && +have.wordtotal.replace(/\D/g, '') !== o.words) check.push(`Your front page says ${have.wordtotal} words. Photon counts ${o.words.toLocaleString('en')}. Yours is kept, so check which is right.`)
   }
-  if (untitled) { pre = pre.trimEnd() + `\n\n\\title{${o.name.replace(/([&%$#_])/g, '\\$1')}}\n`; check.push('Write your title in the \\title line near the top.') }
+  if (untitled) { pre = pre.trimEnd() + `\n\n\\title{${typed(o.name)}}\n`; check.push('Write your title in the \\title line near the top.') }
   if (t.contents) {
     const toc = live(body, /^[ \t]*\\tableofcontents[ \t]*$/m)
     if (toc) body = body.slice(0, toc.index) + comment(toc[0]) + body.slice(toc.index + toc[0].length)
@@ -113,7 +115,7 @@ export function formatDoc(src: string, t: Template, o: FormatOptions): Formatted
   for (const [f, m, v] of fields) if ((have[m] ?? v) === v && m !== 'pagetotal' && !(m === 'subject' && t.id !== 'ee-interdisciplinary')) check.push(`Fill in “${f}” near the top.`)
 
   const doc = t.docs.find((d) => o.file?.replace(/^.*\//, '') === `${d.file}.tex`) ?? t.docs[0]
-  const heads = (o.headings ?? [...body.matchAll(/\\(?:chapter|section|subsection)\*?\s*\{([^}]*)\}/g)].map((m) => m[1])).map(words)
+  const heads = (o.headings ?? [...body.matchAll(/\\(?:chapter|section|subsection)\*?\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g)].map((m) => m[1])).map(words)
   // Headings that are only placeholders ("First line of argument") can't be missing.
   const lost = doc.sections.filter(([h]) => !/line of argument|aspect$|Taking it further|Exploring the math|first work|second work/.test(h))
     .filter(([h]) => { const w = [...words(h)]; return w.length > 0 && !heads.some((x) => w.some((y) => [...x].some((z) => z.slice(0, 6) === y.slice(0, 6)))) })

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test, { after, before } from 'node:test'
 import { start, until } from './help.ts'
 let a: Awaited<ReturnType<typeof start>>, b: Awaited<ReturnType<typeof start>>
@@ -32,7 +33,7 @@ test('Overleaf sync pulls, pushes, and stops at a clash', async () => {
   const push = (f: string, t: string) => { git(far, 'pull', '-q', '--no-rebase', 'origin', 'master'); fs.writeFileSync(path.join(far, f), t); git(far, 'add', '-A'); git(far, 'commit', '-qm', 'x'); git(far, 'push', '-q', 'origin', 'HEAD:master') }
   fs.writeFileSync(path.join(far, 'main.tex'), 'l1\nl2\nl3\nl4\nl5\n'); git(far, 'add', '-A'); git(far, 'commit', '-qm', 'x'); git(far, 'push', '-q', 'origin', 'HEAD:master')
   const p = await folder(a, 'ol', { 'mine.tex': 'mine\n' }), sync = (x: object = {}) => a.me.call('POST', `/api/p/${p.id}/overleaf`, x), main = path.join(p.d, 'main.tex')
-  assert.equal((await sync({ url: `file://${bare}` })).json.status, 'synced')
+  assert.equal((await sync({ url: pathToFileURL(bare).href })).json.status, 'synced')
   assert.match(read(main), /l1\nl2/); git(far, 'pull', '-q', '--no-rebase', 'origin', 'master'); assert.equal(read(path.join(far, 'mine.tex')), 'mine\n')
   assert.ok(!fs.existsSync(path.join(p.d, '.git')))
   push('main.tex', 'l1 far\nl2\nl3\nl4\nl5\n'); fs.writeFileSync(main, 'l1\nl2\nl3\nl4\nl5 near\n')

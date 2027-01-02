@@ -3,16 +3,17 @@ import { api } from './api'
 import type { BuildInfo } from '../../server/compile'
 import type { DocIndex } from '../../server/intel'
 import type { TreeFile } from '../../server/project'
+import type { Update } from '../../server/update'
 
 export type { BuildInfo, DocIndex, TreeFile }
-export interface Me { mode: 'desktop' | 'hosted'; who?: { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean }; firstRun: boolean; canInstall?: boolean; ownTex?: boolean; settings?: Partial<Settings>; home?: string; tex: boolean }
+export interface Me { mode: 'desktop' | 'hosted'; who?: { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean }; firstRun: boolean; /** This copy can read maths from photos. */ reader?: boolean; canInstall?: boolean; ownTex?: boolean; settings?: Partial<Settings>; home?: string; os?: string; tex: boolean; version?: string; update?: Update; account?: { url: string; name: string; auto: boolean }; phone?: string }
 export interface ProjectInfo {
-  id: string; name: string; role: 'owner' | 'edit' | 'view'; tree: TreeFile[]; truncated: boolean; dictionary: string[]; dir?: string; python?: string[]
-  people: { id: string; name: string; role: string }[]; remote?: { url: string; state?: string; note?: string }
+  id: string; name: string; role: 'owner' | 'edit' | 'view'; tree: TreeFile[]; dirs?: string[]; truncated: boolean; dictionary: string[]; dir?: string; python?: string[]
+  people: { id: string; name: string; role: string }[]; remote?: { url: string; account?: boolean; state?: string; note?: string }
   overleaf?: { url: string; auto: boolean; lastSync?: number; busy?: boolean; error?: string; conflicts?: string[] }
 }
-export interface Settings { theme: string; fontSize: number; live: boolean; spell: string; ribbon: boolean; savePdf: boolean; displayName: string; follow: boolean; split: number; side: number; latexindent: string; coached: boolean }
-export const defaults: Settings = { theme: 'photon-light', fontSize: 13, live: true, spell: 'en', ribbon: true, savePdf: true, displayName: '', follow: true, split: 50, side: 230, latexindent: '', coached: false }
+export interface Settings { theme: string; fontSize: number; live: boolean; spell: string; ribbon: boolean; savePdf: boolean; displayName: string; follow: boolean; split: number; side: number; latexindent: string; coached: boolean; updates: boolean; skip: string }
+export const defaults: Settings = { theme: 'photon-light', fontSize: 13, live: true, spell: /^en-(GB|AU|NZ|IE|IN|ZA)\b/i.test(globalThis.navigator?.language ?? '') ? 'en-gb' : 'en', ribbon: true, savePdf: true, displayName: '', follow: true, split: 50, side: 230, latexindent: '', coached: false, updates: true, skip: '' }
 
 export const me = signal<Me | undefined>()
 export const settings = signal<Settings>({ ...defaults, ...JSON.parse(localStorage.getItem('photon') ?? '{}') })
@@ -35,7 +36,7 @@ export const side = signal<'files' | 'outline' | 'search' | 'learn' | ''>('files
 export const panel = signal<'problems' | 'python' | ''>('')
 export const dialog = signal<{ name: string; [k: string]: any } | undefined>()
 export const cursor = signal({ line: 1, col: 1, selected: 0 })
-export const context = signal<{ kind: 'table' | 'figure' | 'equation'; from: number; to: number } | undefined>()
+export const context = signal<{ kind: 'table' | 'figure' | 'equation' | 'data'; from: number; to: number; file?: string } | undefined>()
 export const pyOut = signal<{ running: boolean; path?: string; lines: string; status?: string; lack?: string }>({ running: false, lines: '' })
 export const spellCount = signal(0)
 export const canEdit = computed(() => project.value?.role !== 'view')

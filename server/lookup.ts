@@ -24,7 +24,9 @@ async function get(url: string, accept: string, allowed: (u: URL) => boolean | P
     if (to) { await r.body?.cancel(); u = new URL(to, u); continue }
     const parts: Uint8Array[] = []; let n = 0
     if (r.body) for await (const c of r.body as unknown as AsyncIterable<Uint8Array>) { parts.push(c); if ((n += c.length) > 2e6) break }
-    return { text: Buffer.concat(parts).toString('utf8'), url: u, status: r.status }
+    const all = Buffer.concat(parts), set = /charset\s*=\s*["']?([\w-]+)/i.exec(r.headers.get('content-type') ?? '')?.[1] ?? /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(all.toString('latin1', 0, 4096))?.[1] ?? 'utf-8'
+    let text: string; try { text = new TextDecoder(set).decode(all) } catch { text = all.toString('utf8') }
+    return { text, url: u, status: r.status }
   }
   throw new HttpError(502, 'That address keeps sending us elsewhere.')
 }
@@ -42,16 +44,27 @@ export function fromCsl(j: any, doi: string): Source {
 }
 const isbnOk = (s: string) => (s.length === 13 ? [...s].reduce((a, c, i) => a + +c * (i % 2 ? 3 : 1), 0) % 10 === 0 : [...s].reduce((a, c, i) => a + (c === 'X' ? 10 : +c) * (10 - i), 0) % 11 === 0)
 
+/** The DOI in what was pasted, if that's what it is. Some old ones really do have brackets, < and # in them. */
+function doiIn(s: string): string | undefined {
+  const m = /^(?:doi\s*:?\s*)?((?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/)?(10\.\d{4,9}\/\S+)$/i.exec(s)
+  if (!m) return
+  let d = m[2].split(m[1] ? /[?#]/ : /\?/)[0]
+  if (m[1]) try { d = decodeURIComponent(d) } catch { /* it has a % of its own */ }
+  const many = (c: string) => d.split(c).length
+  for (let was = ''; was !== d;) { was = d; d = d.replace(/[.,;"'”’]$/, ''); if (d.endsWith(')') && many(')') > many('(')) d = d.slice(0, -1) }
+  return d
+}
+
 export async function lookup(raw: string, web: boolean): Promise<Source> {
-  const s = raw.trim(), arxiv = /^(?:arxiv:\s*|https?:\/\/arxiv\.org\/(?:abs|pdf)\/)?(\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?$/i.exec(s)?.[1]
-  const doi = arxiv ? `10.48550/arXiv.${arxiv}` : /\b(10\.\d{4,9}\/[^\s"<>]+?)[.,;)]*$/.exec(s.split(/[?#]/)[0])?.[1]
-  if (doi && (arxiv || /^(doi:?\s*)?10\.|^https?:\/\/(dx\.)?doi\.org\//i.test(s))) {
-    const r = await get(`https://doi.org/${encodeURI(doi)}`, 'application/vnd.citationstyles.csl+json', registry).catch((e) => { throw e instanceof HttpError && e.status === 400 ? new HttpError(404, 'That DOI’s registry doesn’t share citation details. Fill the boxes in by hand.') : e })
+  const s = raw.replace(/[\u200b-\u200f\u2060\ufeff]/g, '').trim().replace(/^<(\S+)>$/, '$1'), arxiv = /^(?:arxiv:\s*|(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/)?(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?(?:\.pdf)?(?:\s*\[[^\]]*\])?(?:[?#]\S*)?$/i.exec(s)?.[1]
+  const doi = arxiv ? `10.48550/arXiv.${arxiv}` : doiIn(s)
+  if (doi) {
+    const r = await get(`https://doi.org/${encodeURIComponent(doi).replaceAll('%2F', '/')}`, 'application/vnd.citationstyles.csl+json', registry).catch((e) => { throw e instanceof HttpError && e.status === 400 ? new HttpError(404, 'That DOI’s registry doesn’t share citation details. Fill the boxes in by hand.') : e })
     if (r.status === 404) throw new HttpError(404, 'No source has that DOI. Check for a missing character.')
     let j: unknown; try { j = JSON.parse(r.text) } catch { throw new HttpError(502, 'The DOI service gave an answer that couldn’t be read. Try again in a minute.') }
     return fromCsl(j, doi)
   }
-  const isbn = s.replace(/^isbn(-1[03])?:?\s*/i, '').replace(/[\s-]/g, '').toUpperCase()
+  const isbn = s.replace(/^isbn(-1[03])?:?\s*/i, '').replace(/[\s\u2010-\u2015\u2212-]/g, '').toUpperCase()
   if (/^(\d{13}|\d{9}[\dX])$/.test(isbn)) {
     if (!isbnOk(isbn)) throw new HttpError(400, 'That ISBN has a wrong digit in it.')
     const r = await get(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`, 'application/json', registry)
@@ -59,16 +72,17 @@ export async function lookup(raw: string, web: boolean): Promise<Source> {
     if (!b) throw new HttpError(404, 'Open Library doesn’t have that book. Fill the boxes in by hand.')
     return { kind: 'book', fields: { author: (b.authors ?? []).map((a: any) => plain(a.name)).join('; '), title: plain(b.title) + (b.subtitle ? `: ${plain(b.subtitle)}` : ''), publisher: plain(b.publishers?.[0]?.name), year: /\d{4}/.exec(String(b.publish_date ?? ''))?.[0] ?? '' } }
   }
-  if (/^https?:\/\/\S+\.\S+/.test(s)) {
+  if (/^(https?:\/\/|www\.)\S+\.\S+$/i.test(s)) {
+    const at = /^www/i.test(s) ? `https://${s}` : s
     if (!web) throw new HttpError(400, 'Web pages can only be looked up in the app on your own computer. DOIs and ISBNs work here.')
-    const r = await get(s, 'text/html', async (u) => /^https?:$/.test(u.protocol) && !u.username && (await dns.lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true }).catch(() => [])).every((a) => outside(a.address)))
+    const r = await get(at, 'text/html', async (u) => /^https?:$/.test(u.protocol) && !u.username && (await dns.lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true }).catch(() => [])).every((a) => outside(a.address)))
     if (r.status >= 400) throw new HttpError(502, 'That page wouldn’t open for Photon. Fill the boxes in by hand.')
-    return { kind: 'online', fields: { ...page(r.text), url: s, urldate: today() } }
+    return { kind: 'online', fields: { ...page(r.text), url: at, urldate: today() } }
   }
   throw new HttpError(400, 'Paste a DOI, an ISBN, an arXiv number or a web address.')
 }
 export function page(html: string): Record<string, string> {
-  const metas = [...html.slice(0, 1e6).matchAll(/<meta\s[^>]*>/gi)].map((m) => { const at = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(m[0]); const k = at('property') ?? at('name'), v = at('content'); return [(k?.[1] ?? k?.[2] ?? '').toLowerCase(), plain(v?.[1] ?? v?.[2])] })
+  const metas = [...html.slice(0, 1e6).matchAll(/<meta\s[^>]*>/gi)].map((m) => { const at = new Map([...m[0].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map((x) => [x[1].toLowerCase(), x[2] ?? x[3] ?? x[4]])); return [(at.get('property') ?? at.get('name') ?? '').toLowerCase(), plain(at.get('content'))] })
   const meta = (...n: string[]) => n.map((k) => metas.find((m) => m[0] === k && m[1])?.[1]).find(Boolean) ?? ''
   const who = meta('citation_author', 'author', 'article:author', 'parsely-author'), site = meta('og:site_name', 'application-name')
   const whole = meta('citation_title', 'og:title') || plain(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]), tail = /^(.+)\s[-|–—]\s([^-|–—]{2,40})$/.exec(whole) // “Page title - Site”

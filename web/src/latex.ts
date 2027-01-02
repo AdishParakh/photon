@@ -3,9 +3,13 @@ import { api, q } from './api'
 import { docs, go } from './docs'
 import { imageUrl } from './live'
 import { monaco } from './monaco'
+import { helpFor } from './problem'
 import { renderBlock, esc, math } from './render'
 import { active, build, IMAGE, index, P, project, root } from './state'
 import type { PkgCommand } from '../../server/intel'
+
+/** The live data a command belongs to. \pendulumTwoTable is pendulumTwo’s, not pendulum’s. */
+const liveOf = (ix: NonNullable<typeof index.value>, k: string) => ix.live.filter((d) => k.startsWith('\\' + d.prefix)).sort((a, b) => b.prefix.length - a.prefix.length)[0]
 
 const K = monaco.languages.CompletionItemKind
 const SNIP = monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
@@ -17,7 +21,7 @@ const CORE: [string, string, string][] = ([
   ['label', '{$1}', 'Name this so you can refer to it'], ['ref', '{$1}', 'Refer to a labelled thing'], ['eqref', '{$1}', 'Refer to an equation, with brackets'], ['cref', '{$1}', 'Refer to something, with its type (cleveref)'], ['pageref', '{$1}', 'Page number of a labelled thing'],
   ['cite', '{$1}', 'Cite a source'], ['parencite', '{$1}', 'Cite in brackets (biblatex)'], ['textcite', '{$1}', 'Cite as part of the sentence (biblatex)'], ['autocite', '{$1}', 'Cite in the document’s default style (biblatex)'], ['citep', '{$1}', 'Cite in brackets (natbib)'], ['citet', '{$1}', 'Cite as part of the sentence (natbib)'],
   ['includegraphics', '[width=${1:0.8}\\textwidth]{$2}', 'Insert an image'], ['caption', '{$1}', 'Caption for a figure or table'], ['centering', '', 'Centre what follows'], ['footnote', '{$1}', 'Footnote'], ['item', ' ', 'List item'], ['href', '{$1}{$2}', 'Link with text'], ['url', '{$1}', 'Web address'],
-  ['begin', '{$1}\n\t$0\n\\end{$1}', 'Start an environment'], ['input', '{$1}', 'Insert another file here'], ['include', '{$1}', 'Insert another file on a new page'], ['usepackage', '{$1}', 'Load a package'], ['newpage', '', 'Start a new page'], ['tableofcontents', '', 'Table of contents'], ['maketitle', '', 'Print the title block'], ['noindent', '', 'No indent for this paragraph'],
+  ['begin', '{$1}', 'Start an environment'], ['input', '{$1}', 'Insert another file here'], ['include', '{$1}', 'Insert another file on a new page'], ['usepackage', '{$1}', 'Load a package'], ['newpage', '', 'Start a new page'], ['tableofcontents', '', 'Table of contents'], ['maketitle', '', 'Print the title block'], ['noindent', '', 'No indent for this paragraph'],
   ['frac', '{$1}{$2}', 'Fraction'], ['sqrt', '{$1}', 'Square root'], ['sum', '_{${1:i=1}}^{${2:n}}', 'Sum'], ['int', '_{${1:a}}^{${2:b}}', 'Integral'], ['prod', '_{${1:i=1}}^{${2:n}}', 'Product'], ['lim', '_{${1:x \\to 0}}', 'Limit'], ['text', '{$1}', 'Words inside maths'], ['mathrm', '{$1}', 'Upright letters in maths'], ['mathbf', '{$1}', 'Bold in maths'], ['vec', '{$1}', 'Vector arrow'], ['hat', '{$1}', 'Hat'], ['bar', '{$1}', 'Bar'], ['dot', '{$1}', 'Dot (time derivative)'], ['left', '($1\\right)', 'Brackets that grow'], ['partial', '', 'Partial derivative ∂'], ['infty', '', 'Infinity ∞'], ['times', '', 'Multiply ×'], ['cdot', '', 'Dot ·'], ['pm', '', 'Plus or minus ±'], ['approx', '', 'Approximately ≈'], ['leq', '', 'Less than or equal ≤'], ['geq', '', 'Greater than or equal ≥'], ['neq', '', 'Not equal ≠'], ['rightarrow', '', 'Arrow →'], ['Delta', '', 'Δ'], ['Omega', '', 'Ω'],
   ['SI', '{$1}{$2}', 'Number with a unit (siunitx)'], ['si', '{$1}', 'Unit (siunitx)'], ['num', '{$1}', 'Number (siunitx)'], ['toprule', '', 'Top line of a table (booktabs)'], ['midrule', '', 'Middle line of a table (booktabs)'], ['bottomrule', '', 'Bottom line of a table (booktabs)'], ['multicolumn', '{${1:2}}{${2:c}}{$3}', 'Cell across several columns'],
 ] as [string, string, string][])
@@ -53,7 +57,7 @@ monaco.languages.registerCompletionItemProvider(lang, {
     }
     if ((m = /\\[A-Za-z]*cite[A-Za-z]*\*?(?:\s*\[[^\]]*\])*\s*\{([^}]*,)?([^},]*)$/.exec(line))) {
       const r = range(m[2].length)
-      return list((ix?.cites ?? []).map((c) => ({ label: { label: c.key, description: `${c.author.split(/,| and /)[0]} ${c.year}` }, kind: K.Reference, insertText: c.key, range: r, filterText: `${c.key} ${c.author} ${c.title} ${c.year}`, detail: c.title, documentation: `${c.author} (${c.year}). ${c.title}. ${c.journal}` })))
+      return list((ix?.cites ?? []).map((c) => ({ label: { label: c.key, description: `${c.author.split(/,| and /)[0]} ${c.year}` }, kind: K.Reference, insertText: c.key, range: r, filterText: `${c.key} ${c.author} ${c.title} ${c.year}`, detail: c.title, documentation: c.type === 'bibitem' ? c.title : `${c.author} (${c.year}). ${c.title}. ${c.journal}` })))
     }
     if ((m = /\\begin\s*\{([^}]*)$/.exec(line))) {
       const r = range(m[1].length), after = model.getLineContent(pos.lineNumber).slice(pos.column - 1), close = after.startsWith('}')
@@ -76,15 +80,17 @@ monaco.languages.registerCompletionItemProvider(lang, {
     if ((m = /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*,)?\s*([^},]*)$/.exec(line))) { const r = range(m[2].length); return list(PKGS.map(([n, d]) => ({ label: { label: n, description: d }, kind: K.Module, insertText: n, range: r }))) }
     if ((m = /\\([A-Za-z]*)$/.exec(line))) {
       const r = range(m[0].length), seen = new Set(CORE.map((c) => c[0]))
-      const out: monaco.languages.CompletionItem[] = CORE.map(([n, a, d]) => ({ label: { label: '\\' + n, description: d }, kind: K.Function, insertText: '\\' + n + a, insertTextRules: SNIP, range: r, filterText: '\\' + n, sortText: '0' + n, command: /\$1\}/.test(a) && /ref|cite|begin|input|include|usepackage/.test(n) ? { id: 'editor.action.triggerSuggest', title: '' } : undefined }))
-      for (const [k, v] of Object.entries(ix?.macros ?? {})) if (!seen.has(k.slice(1))) { seen.add(k.slice(1)); const n = Math.max(0, ...[...v.matchAll(/#(\d)/g)].map((x) => +x[1])); out.push({ label: { label: k, description: 'your macro' }, kind: K.Variable, insertText: k + args(n), insertTextRules: SNIP, range: r, filterText: k, sortText: '0' + k, detail: v }) }
-      for (const c of packaged) if (!c.env && !seen.has(c.name)) { seen.add(c.name); out.push({ label: { label: '\\' + c.name, description: c.pkg }, kind: K.Function, insertText: '\\' + c.name + args(Math.max(0, c.args)), insertTextRules: SNIP, range: r, filterText: '\\' + c.name, sortText: '2' + c.name }) }
+      const out: monaco.languages.CompletionItem[] = CORE.map(([n, a, d]) => ({ label: { label: '\\' + n, description: d }, kind: K.Function, insertText: '\\' + n + a, insertTextRules: snip(a), range: r, filterText: '\\' + n, sortText: '0' + n, command: /\$1\}/.test(a) && /ref|cite|begin|input|include|usepackage/.test(n) ? { id: 'editor.action.triggerSuggest', title: '' } : undefined }))
+      for (const [k, v] of Object.entries(ix?.macros ?? {})) if (!seen.has(k.slice(1))) { seen.add(k.slice(1)); const n = Math.max(0, ...[...v.matchAll(/(?<!\\)#(\d)/g)].map((x) => +x[1])); const d = liveOf(ix!, k); out.push({ label: { label: k, description: d ? `live, ${d.title}` : 'your macro' }, kind: K.Variable, insertText: k + args(n), insertTextRules: snip(args(n)), range: r, filterText: k, sortText: '0' + k, detail: d ? v.replace(/^\\ensuremath\{([\s\S]*)\}$/, '$1') : v }) }
+      for (const c of packaged) if (!c.env && !seen.has(c.name)) { seen.add(c.name); out.push({ label: { label: '\\' + c.name, description: c.pkg }, kind: K.Function, insertText: '\\' + c.name + args(Math.max(0, c.args)), insertTextRules: c.args > 0 ? SNIP : undefined, range: r, filterText: '\\' + c.name, sortText: '2' + c.name }) }
       return list(out)
     }
     if ((m = /(?:^|[^A-Za-z0-9])(@[A-Za-z0-9*.=<>]{0,2})$/.exec(line))) { const r = range(m[1].length); return list(Object.entries(AT).map(([k, v]) => ({ label: { label: '@' + k, description: '\\' + v }, kind: K.Snippet, insertText: '\\' + v, range: r, filterText: '@' + k, sortText: k.length + k }))) }
     return list([])
   },
 })
+/** Without places to fill in it’s plain text, so that Enter after a finished command still starts a new line. */
+const snip = (s: string) => (s.includes('$') ? SNIP : undefined)
 const args = (n: number) => Array.from({ length: n }, (_, i) => `{$${i + 1}}`).join('')
 export const kindOf = (env?: string) => (!env ? 'Section' : /figure/.test(env) ? 'Figure' : /table/.test(env) ? 'Table' : 'Equation')
 
@@ -140,8 +146,9 @@ monaco.languages.registerDocumentSymbolProvider(lang, {
   provideDocumentSymbols: () => (index.value?.outline ?? []).filter((o) => o.file === active.value).map((o) => { const range = new monaco.Range(o.line, 1, o.line, 200); return { name: `${o.number} ${o.title}`.trim() || '…', detail: '', kind: monaco.languages.SymbolKind.String, tags: [], range, selectionRange: range } }),
 })
 
-function target(model: monaco.editor.ITextModel, pos: monaco.IPosition): { kind: 'ref' | 'cite' | 'file' | 'image'; key: string } | undefined {
+function target(model: monaco.editor.ITextModel, pos: monaco.IPosition): { kind: 'ref' | 'cite' | 'file' | 'image' | 'live'; key: string } | undefined {
   const l = model.getLineContent(pos.lineNumber)
+  for (const m of l.matchAll(/\\[A-Za-z]+/g)) if (pos.column - 1 >= m.index && pos.column - 1 <= m.index + m[0].length && index.value?.live.some((d) => m[0].startsWith('\\' + d.prefix)) && (index.value.macros[m[0]] ?? index.value.blocks[m[0]]) !== undefined) return { kind: 'live', key: m[0] }
   for (const m of l.matchAll(/\\([A-Za-z]+)\*?((?:\s*\[[^\]]*\])*)\s*\{([^}]*)\}/g)) {
     const a = m.index, b = a + m[0].length
     if (pos.column - 1 < a || pos.column - 1 > b) continue
@@ -181,7 +188,8 @@ export function hovers(ed: monaco.editor.IStandaloneCodeEditor): () => void {
         let html = ''
         if (mt) html = renderBlock(mt.src, ctx)
         else if (t!.kind === 'ref') { const l = ix?.labels.find((x) => x.key === t!.key); html = l ? `<small>${kindOf(l.env)} ${esc(l.number ?? '')}${l.page ? `, page ${esc(l.page)}` : ''}</small>${kindOf(l.env) === 'Equation' ? math(l.context.replace(/\\(begin|end)\{(equation|gather|multline)\*?\}/g, '').replace(/\{align\*?\}/g, '{aligned}').replace(/\\label\{[^}]*\}/g, ''), true, ctx) : renderBlock(l.context, ctx)}` : `<small>There’s nothing labelled “${esc(t!.key)}”.</small>` }
-        else if (t!.kind === 'cite') { const c = ix?.cites.find((x) => x.key === t!.key); html = c ? `<b>${esc(c.title)}</b><br>${esc(c.author)} (${esc(c.year)})<br><i>${esc(c.journal)}</i>` : `<small>“${esc(t!.key)}” isn’t in the bibliography.</small>` }
+        else if (t!.kind === 'cite') { const c = ix?.cites.find((x) => x.key === t!.key); html = c ? c.type === 'bibitem' ? esc(c.title) : `<b>${esc(c.title)}</b><br>${esc(c.author)} (${esc(c.year)})<br><i>${esc(c.journal)}</i>` : `<small>“${esc(t!.key)}” isn’t in the bibliography.</small>` }
+        else if (t!.kind === 'live') html = `<small>From your live data, ${esc(liveOf(ix!, t!.key)!.title)}</small>${/tikzpicture/.test(ix!.blocks[t!.key] ?? '') ? '<br>A graph' : renderBlock(ix!.blocks[t!.key]?.startsWith('\\begin{aligned}') ? `\\[${t!.key}\\]` : t!.key, ctx)}`
         else if (t!.kind === 'image') { const u = imageUrl(t!.key); html = u && !/\.(pdf|eps)(&|$)/i.test(u) ? `<img src="${esc(u)}" alt="">` : `<small>${u ? esc(t!.key) : `Can’t find “${esc(t!.key)}”.`}</small>` }
         if (!html) return
         card.innerHTML = html
@@ -202,11 +210,11 @@ export function problems(ed: monaco.editor.IStandaloneCodeEditor): () => void {
   const draw = () => {
     const d = active.value && docs.get(active.value), list = build.value?.diagnostics ?? []
     if (!d || ed.getModel() !== d.model) return
-    const here = list.filter((x) => x.file === d.path && x.line <= d.model.getLineCount())
-    monaco.editor.setModelMarkers(d.model, 'tex', here.map((x) => ({ startLineNumber: x.line, startColumn: d.model.getLineFirstNonWhitespaceColumn(x.line) || 1, endLineNumber: x.line, endColumn: d.model.getLineMaxColumn(x.line), message: x.message, severity: x.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning })))
+    const here = list.map((x) => ({ ...helpFor(x), severity: x.severity, follows: x.follows })).filter((x) => x.file === d.path && x.line <= d.model.getLineCount())
+    monaco.editor.setModelMarkers(d.model, 'tex', here.map((x) => ({ startLineNumber: x.line, startColumn: d.model.getLineFirstNonWhitespaceColumn(x.line) || 1, endLineNumber: x.line, endColumn: d.model.getLineMaxColumn(x.line), message: `${x.title}\n${x.why}`, severity: x.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning })))
     const first = new Map<number, (typeof here)[0]>()
-    for (const x of here) if (!first.has(x.line) || x.severity === 'error') first.set(x.line, x)
-    lens.set([...first.values()].map((x) => ({ range: new monaco.Range(x.line, d.model.getLineMaxColumn(x.line), x.line, d.model.getLineMaxColumn(x.line)), options: { after: { content: '   ' + x.message.slice(0, 120), inlineClassName: `lens ${x.severity}` }, showIfCollapsed: true, isWholeLine: false } })))
+    for (const x of here) if (!x.follows && (!first.has(x.line) || x.severity === 'error')) first.set(x.line, x)
+    lens.set([...first.values()].map((x) => ({ range: new monaco.Range(x.line, d.model.getLineMaxColumn(x.line), x.line, d.model.getLineMaxColumn(x.line)), options: { after: { content: '   ' + x.title.slice(0, 120), inlineClassName: `lens ${x.severity}` }, showIfCollapsed: true, isWholeLine: false } })))
   }
   const a = effect(() => { void build.value; void active.value; draw() }), b = ed.onDidChangeModel(() => setTimeout(draw))
   return () => { a(); b.dispose(); lens.clear() }

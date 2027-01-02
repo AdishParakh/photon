@@ -1,5 +1,7 @@
+import { commands } from '../shared/livedata.ts'
 import { fontOf, type Font } from '../shared/fonts.ts'
 import fsp from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { findTool, toolEnv } from './config.ts'
 import type { Project } from './project.ts'
@@ -10,7 +12,7 @@ export interface LabelInfo { key: string; file: string; line: number; number?: s
 export interface CiteInfo { key: string; type: string; title: string; author: string; year: string; journal: string; file: string; line: number; number?: number }
 export interface DocIndex {
   root: string; files: string[]; outline: OutlineItem[]; labels: LabelInfo[]; cites: CiteInfo[]
-  macros: Record<string, string>; packages: string[]; numericCites: boolean; font: Font['live']; pick?: string
+  macros: Record<string, string>; /** Commands that are a whole table, graph or working. */ blocks: Record<string, string>; /** Files of readings whose results the document uses. */ live: { file: string; title: string; prefix: string }[]; packages: string[]; numericCites: boolean; font: Font['live']; pick?: string
   fontSize: number; twoColumn: boolean; loaded: string[]; targets: Target[]; bibFiles: string[]
 }
 /** Something that could be referred to but has no label yet, and where a label would go. */
@@ -77,7 +79,7 @@ export async function includes(p: Project, root: string): Promise<string[]> {
 export async function buildIndex(p: Project, root: string, aux: string, used: string[] = []): Promise<DocIndex> {
   const files = await includes(p, root)
   const base = path.posix.dirname(root)
-  const ix: DocIndex = { root, files, outline: [], labels: [], cites: [], macros: {}, packages: [], numericCites: false, font: 'cm', fontSize: 10, twoColumn: false, loaded: [], targets: [], bibFiles: [] }
+  const ix: DocIndex = { root, files, outline: [], labels: [], cites: [], macros: {}, blocks: {}, live: [], packages: [], numericCites: false, font: 'cm', fontSize: 10, twoColumn: false, loaded: [], targets: [], bibFiles: [] }
   const numbers = new Map<string, { n: string; p: string }>()
   for (const m of aux.matchAll(/\\newlabel\{([^}]+)\}\{/g)) {
     const first = braced(aux, m.index + m[0].length), second = first && braced(aux, first[1])
@@ -95,12 +97,14 @@ export async function buildIndex(p: Project, root: string, aux: string, used: st
     if (depth > 12) return
     walked.add(file)
     const raw = (await p.read(file)) ?? ''
+    const data = commands(raw)
+    if (data) { ix.live.push({ file, title: data.title, prefix: data.prefix }); Object.assign(ix.macros, data.short); Object.assign(ix.blocks, data.long); return }
     const s = strip(raw)
     if (file === root || file.endsWith('.sty')) preamble += s.split('\\begin{document}')[0] + '\n'
     const starts = [0]
     for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) starts.push(i + 1)
     const lineAt = (o: number) => { let a = 0, b = starts.length; while (b - a > 1) { const m = (a + b) >> 1; if (starts[m] <= o) a = m; else b = m } return a + 1 }
-    const re = /\\(part|chapter|section|subsection|subsubsection|paragraph)(\*?)\s*(?:\[[^\]]*\])?\s*(?=\{)|\\(input|include|subfile)\s*\{([^}#]+)\}|\\label\s*\{([^}#]+)\}|\\appendix\b|\\(?:addbibresource|bibliography)(?:\[[^\]]*\])?\s*\{([^}#]+)\}|\\begin\s*\{(\w+\*?)\}|\\end\s*\{(\w+\*?)\}|\\(?:usepackage|RequirePackage)(?:\[([^\]]*)\])?\s*\{([^}#]+)\}/g
+    const re = /\\(part|chapter|section|subsection|subsubsection|paragraph)(\*?)\s*(?:\[[^\]]*\])?\s*(?=\{)|\\(input|include|subfile)\s*\{([^}#]+)\}|\\label\s*\{([^}#]+)\}|\\appendix\b|\\(?:addbibresource|bibliography)(?:\[[^\]]*\])?\s*\{([^}#]+)\}|\\begin\s*\{(\w+\*?)\}|\\end\s*\{(\w+\*?)\}|\\(?:usepackage|RequirePackage)(?:\[([^\]]*)\])?\s*\{([^}#]+)\}|\\bibitem\s*(?:\[((?:[^\]{}]|\{[^{}]*\})*)\])?\s*\{([^}#]+)\}/g
     const envs: { name: string; at: number }[] = []
     const target_ = (kind: Target['kind'], text: string, o: number) => {
       const line = lineAt(o), col = o - starts[line - 1] + 1
@@ -137,7 +141,10 @@ export async function buildIndex(p: Project, root: string, aux: string, used: st
         ix.labels.push({ key: m[5], file, line: lineAt(m.index), number: at?.n, page: at?.p, context, env: float?.name ?? (env?.name === 'document' ? undefined : env?.name) })
       } else if (m[0] === '\\appendix') { appendix = true; count.fill(0) }
       else if (m[6]) for (const b of m[6].split(',')) { const t = target(p, base, b, '.bib'); if (t) bibs.add(t) }
-      else if (m[7]) envs.push({ name: m[7], at: m.index })
+      else if (m[12]) { // a source listed by hand
+        const o = m.index + m[0].length, rest = s.slice(o, o + 2000), e = rest.search(/\\bibitem(?![A-Za-z])|\\end\s*\{thebibliography\}/)
+        ix.cites.push({ key: m[12].trim(), type: 'bibitem', title: plainTitle(rest.slice(0, e < 0 ? 300 : e).replace(/\\(?:emph|textit|textbf|textsc|url|newblock)\b\s*/g, '').replace(/\\([&%$#_])/g, '$1').replace(/[{}]/g, '')).slice(0, 300), author: '', year: '', journal: '', file, line: lineAt(m.index), number: m[11] === undefined ? ix.cites.filter((c) => c.number).length + 1 : undefined })
+      } else if (m[7]) envs.push({ name: m[7], at: m.index })
       else if (m[8]) {
         const i = envs.findLastIndex((e) => e.name === m![8])
         if (i < 0) continue
@@ -235,10 +242,10 @@ export async function packageCommands(files: string[]): Promise<PkgCommand[]> {
   kernel ??= (async () => {
     const k = findTool('kpsewhich')
     if (!k) return []
-    return (await run(k, ['latex.ltx', 'fontmath.ltx'], { cwd: '/', env: toolEnv(), timeout: 10_000 }).done).out.split('\n').filter(Boolean)
+    return (await run(k, ['latex.ltx', 'fontmath.ltx'], { cwd: os.homedir(), env: toolEnv(), timeout: 10_000 }).done).out.split(/\r?\n/).filter(Boolean)
   })()
   const seen = new Map<string, PkgCommand>()
-  for (const f of [...(await kernel), ...files.filter((f) => /\.(sty|cls|def|tex)$/.test(f) && /texmf|texlive|\.(sty|cls)$/.test(f))]) {
+  for (const f of [...(await kernel), ...files.filter((f) => /\.(sty|cls|def|tex)$/.test(f) && /texmf|texlive|miktex|\.(sty|cls)$/i.test(f))]) {
     let list = cache.get(f)
     if (!list) {
       const s = strip(await fsp.readFile(f, 'latin1').catch(() => ''))

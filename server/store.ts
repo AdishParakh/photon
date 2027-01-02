@@ -6,14 +6,19 @@ export type Role = 'owner' | 'edit' | 'view'
 export interface User { id: string; name: string; salt: string; hash: string; admin: boolean }
 export interface Session { userId?: string; guest?: { id: string; name: string; projectId: string; role: Role; inviteId: string }; local?: boolean; at: number }
 export interface Invite { id: string; token: string; projectId: string; role: 'edit' | 'view'; at: number }
-export interface Remote { url: string; projectId: string; token: string }
+/** `account` means it belongs to the person signed in here, so their sign-in is used rather than a token of its own. */
+export interface Remote { url: string; projectId: string; token: string; account?: boolean }
+/** The Photon server this Mac is signed in to. `auto` puts new documents on it too. */
+export interface Account { url: string; token: string; name: string; id: string; auto: boolean }
 export interface ProjectMeta {
   id: string; name: string; dir: string; ownerId?: string; members: Record<string, Role>; openedAt: number
   remote?: Remote; overleaf?: { url: string; auto: boolean; lastSync?: number }; python?: string; root?: string; dictionary?: string[]
+  /** The person at this computer has agreed to build what others write where LaTeX can't be locked in, which is the case on Windows. */
+  trusted?: boolean
 }
 interface Data {
   users: User[]; sessions: Record<string, Session>; projects: Record<string, ProjectMeta>
-  invites: Invite[]; codes: string[]; settings: Record<string, unknown>
+  invites: Invite[]; codes: string[]; settings: Record<string, unknown>; account?: Account
 }
 
 export interface Principal { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean; session: Session }
@@ -29,7 +34,7 @@ export class Store {
     const cutoff = Date.now() - SESSION_DAYS * 864e5
     for (const [k, s] of Object.entries(this.data.sessions)) if (s.at < cutoff) delete this.data.sessions[k]
   }
-  save() { writeJson(this.file, this.data) }
+  save() { writeJson(this.file, this.data, true) }
 
   // Sessions are stored hashed, so a leaked data file doesn't hand out logins.
   createSession(s: Omit<Session, 'at'>): string {
@@ -43,7 +48,7 @@ export class Store {
     if (!token) return
     const session = this.data.sessions[sha(token)]
     if (!session) return
-    if (session.local) return { id: 'local', name: String(this.data.settings.displayName ?? 'Me'), kind: 'local', admin: true, session }
+    if (session.local) return { id: 'local', name: String(this.data.settings.displayName || this.data.account?.name || 'Me'), kind: 'local', admin: true, session }
     if (session.guest) return { id: session.guest.id, name: session.guest.name, kind: 'guest', session }
     const u = this.data.users.find((x) => x.id === session.userId)
     if (u) return { id: u.id, name: u.name, kind: 'user', admin: u.admin, session }

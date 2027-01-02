@@ -25,6 +25,8 @@ try {
 
   await page.evaluate(() => { for (const b of document.querySelectorAll('.ribbon button, .files button')) b.dataset.same = '1' }); await page.locator('.monaco-editor').first().click({ position: { x: 300, y: 300 } }); await page.keyboard.press('Meta+ArrowDown'); await page.keyboard.type(' '); await page.waitForTimeout(1500); await settled(60000)
   assert.equal(await page.locator('.ribbon .big:not([data-same]), .ribbon .small:not([data-same]), .files button:not([data-same])').count(), 0, 'buttons were replaced during an update'); done('buttons stay put while the page updates')
+  const ghosts = async (why) => { await page.waitForTimeout(2500); await settled(60000); assert.equal(await page.locator('.live').count(), 0, `the quick preview was left on the page ${why}`) }
+  await page.keyboard.press('Meta+ArrowUp'); for (let i = 0; i < 31; i++) await page.keyboard.press('ArrowDown'); await page.keyboard.press('Meta+ArrowRight'); await page.keyboard.type('x'); await page.keyboard.press('Backspace'); await ghosts('after a letter was typed and taken back'); done('the quick preview goes away again')
   await btn('More').click(); const item = await page.getByText('Keyboard shortcuts').boundingBox(); await page.mouse.move(item.x + 20, item.y + 8); await page.mouse.down(); await page.waitForTimeout(600); await page.mouse.up(); await page.waitForSelector('.modal'); await reachable('shortcuts dialog'); await page.keyboard.press('Escape'); done('a slow press on a menu item still counts')
 
   await ribbon('Graph'); await page.locator('#gdata').fill('Length (m)\tPeriod (s)\t\t\n0.2\t0.90\t0.01\t0.03\n0.4\t1.27\t0.01\t0.03\n0.6\t1.55\t0.01\t0.04\n0.8\t1.79\t0.01\t0.04\n1.0\t2.01\t0.01\t0.05')
@@ -42,7 +44,7 @@ try {
   await page.keyboard.press('Control+g'); await page.waitForTimeout(300); await page.keyboard.type(String(near)); await page.keyboard.press('Enter'); await page.keyboard.press('Meta+ArrowRight')
   await ribbon('Cite'); await btn('Add a new source').click(); const f = page.locator('.modal .form label'); await f.nth(0).locator('select').selectOption('book')
   for (const [i, v] of ['Galilei, Galileo', 'Two New Sciences', 'Elzevir', '1638'].entries()) await f.nth(i + 1).locator('input').fill(v)
-  await btn('Add and cite').click(); await until(() => /Galilei/.test(read('references.bib')) && /\\end\{figure\}\n\n\\\w*cite\{/.test(read()), 'the source is cited on its own line'); await page.waitForTimeout(800); await settled(60000); done('a source is added and cited')
+  await btn('Add and cite').click(); await until(() => /Galilei/.test(read('references.bib')) && /\\end\{figure\}\n\n\\\w*cite\{/.test(read()), 'the source is cited on its own line'); await page.waitForTimeout(800); await settled(60000); await ghosts('after a source was added'); done('a source is added and cited')
 
   await ribbon('Check'); await page.waitForSelector('.finds'); assert.match(await page.locator('.finds').first().innerText(), /grey template note/); assert.equal(await page.locator('#as').inputValue(), 'lab-report'); await btn('Done').click(); done('the check finds the unfinished parts')
   assert.match(await page.locator('.status').innerText(), /No errors/)

@@ -37,26 +37,31 @@ const NARY: Record<string, string> = { '∑': '\\sum', '∏': '\\prod', '∐': '
 const FENCE: Record<string, string> = { '{': '\\{', '}': '\\}', '|': '|', '‖': '\\|', '⟨': '\\langle ', '⟩': '\\rangle ', '〈': '\\langle ', '〉': '\\rangle ', '⌊': '\\lfloor ', '⌋': '\\rfloor ', '⌈': '\\lceil ', '⌉': '\\rceil ', '<': '\\langle ', '>': '\\rangle ', '': '.' }
 const ESC: Record<string, string> = { '\\': '\\backslash ', '{': '\\{', '}': '\\}', '%': '\\%', '#': '\\#', '&': '\\&', $: '\\$', _: '\\_', '^': '\\hat{}', '~': '\\sim ', '\u00a0': '~' }
 
+const UP = '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ', DOWN = '₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₙₘₜ', UPS = '0123456789+-=()ni', DOWNS = '0123456789+-=()aeoxnmt'
+/** Short words people type inside an equation, which would otherwise be read as letters multiplied together. */
+const WORD = /^(if|is|or|and|for|the|of|at|as|to|in|on|by|let|not|so|but|all|any)$/
 /** Typed characters inside an equation. */
 export function mathText(s: string, upright = false): string {
   // Letters from the mathematical alphabets are ordinary letters to LaTeX.
-  const plain = [...s].map((c) => { const p = c.codePointAt(0)!; return p >= 0x1d400 && p <= 0x1d7ff ? c.normalize('NFKC') : c }).join('')
+  const plain = [...s].map((c) => { const p = c.codePointAt(0)!; return p >= 0x1d400 && p <= 0x1d7ff ? c.normalize('NFKC') : c }).join('').replace(/\u2061/g, ' ').replace(/[\u00ad\u200b-\u200f\u2060-\u2064\ufe0f\ufeff]/g, '')
   let out = ''
-  for (const m of plain.matchAll(/[A-Za-z]+|\s+|[^A-Za-z\s]/gu)) {
-    const x = m[0]
-    if (/^\s/.test(x)) { if (x.includes('\u00a0') || x.length > 2) out += '\\ '; continue }
+  for (const m of plain.matchAll(/[A-Za-z]+|\s+|[⁰¹²³⁴-ⁿⁱ]+|[₀-₎ₐ-ₜ]+|[^A-Za-z\s]/gu)) {
+    const x = m[0], before = plain.slice(0, m.index), after = plain.slice(m.index + x.length)
+    if (/^\s/.test(x)) { if (x.includes('\u00a0') || x.length > 2 || (upright && /[A-Za-z]$/.test(before) && /^[A-Za-z]/.test(after))) out += '~'; continue }
+    if ([...x].every((c) => UP.includes(c)) || [...x].every((c) => DOWN.includes(c))) { const up = UP.includes(x[0]); out += `${out ? '' : '{}'}${up ? '^' : '_'}{${[...x].map((c) => (up ? UPS[UP.indexOf(c)] : DOWNS[DOWN.indexOf(c)])).join('')}}`; continue }
     if (/^[A-Za-z]/.test(x)) {
       const fn = new RegExp(`^(${NAMES})$`).exec(x)
-      out += fn ? `\\${x} ` : upright && x.length > 1 ? `\\mathrm{${x}}` : upright ? `\\mathrm{${x}}` : x.length > 3 ? `\\text{${x}}` : x
+      if (!fn && (x.length > 3 || (WORD.test(x) && /(^|[^\s+\-−*/=(^])\s+$|^$/.test(before) && /^(\s+[^\s+\-−*/=)^]|\s*$)/.test(after) && /\s/.test(plain)))) { const gap = /\s$/.test(before) && !out.endsWith('~') ? '~' : ''; out += upright && x === plain ? `\\mathrm{${x}}` : `${gap}\\text{${x}}${/^\s/.test(after) ? '~' : ''}`; continue }
+      out += fn ? `\\${x} ` : upright && x.length > 1 ? `\\mathrm{${x}}` : upright ? `\\mathrm{${x}}` : x
       continue
     }
     const sym = SYMBOL[x]
     out += ESC[x] ?? (sym === undefined ? (x.codePointAt(0)! < 128 ? x : `\\text{${x}}`) : /[a-zA-Z]$/.test(sym) && sym[0] === '\\' ? sym + ' ' : sym)
   }
   // "constant value" reads better as one piece of text than as two that touch.
-  return out.replace(/\\text\{([A-Za-z]+)\}\\text\{([A-Za-z]+)\}/g, '\\text{$1 $2}')
+  return out.replace(/(?<=\\text\{[^{}]*)\}~+\\text\{/g, ' ').replace(/~~+/g, '~')
 }
-const tidy = (s: string) => s.replace(/ +(?=[\^_{}),.;:=+\-*/&|\]]|$)/g, '').replace(/ {2,}/g, ' ').trim()
+const tidy = (s: string) => s.replace(/ +(?=[\^_{}),.;:=+\-*/&|\]]|$)/g, '').replace(/ {2,}/g, ' ').replace(/^~+|~+$/g, '').trim()
 const one = (s: string) => (/^(\w|\\[a-zA-Z]+)$/.test(s) ? s : `{${s}}`)
 
 export function omml(x: Node | undefined): string { return tidy(body(x)) }
@@ -66,17 +71,17 @@ function el(x: Node): string {
   switch (x.n) {
     case 'm:r': {
       const pr = kid(x, 'm:rPr'), t = kids(x, 'm:t').map(textOf).join('')
-      if (kid(pr, 'm:nor')) return t.trim() ? `\\text{${t.replace(/([%#&$_{}])/g, '\\$1')}}` : ' '
+      if (kid(pr, 'm:nor')) return t.trim() ? `\\text{${t.replace(/\\/g, '\u0000').replace(/([%#&$_{}])/g, '\\$1').replace(/\u0000/g, '\\textbackslash{}').replace(/\^/g, '\\textasciicircum{}').replace(/~/g, '\\textasciitilde{}').replace(/^\s+|\s+$/g, '~')}}` : '~'
       const sty = val(pr, 'm:sty'), scr = val(pr, 'm:scr')
-      const m = mathText(t, sty === 'p')
+      const m = mathText(t, sty === 'p' && !scr)
       return scr === 'double-struck' ? `\\mathbb{${m}}` : scr === 'script' ? `\\mathcal{${m}}` : sty === 'b' || sty === 'bi' ? `\\boldsymbol{${m}}` : m
     }
     case 'm:f': { const t = val(p, 'm:type'); return t === 'lin' || t === 'skw' ? `${one(g('m:num'))}/${one(g('m:den'))}` : t === 'noBar' ? `\\binom{${g('m:num')}}{${g('m:den')}}` : `\\frac{${g('m:num')}}{${g('m:den')}}` }
     case 'm:sSup': return base(g('m:e')) + sup(g('m:sup'))
-    case 'm:sSub': return `${base(g('m:e'))}_{${g('m:sub')}}`
-    case 'm:sSubSup': return `${base(g('m:e'))}_{${g('m:sub')}}${sup(g('m:sup'))}`
+    case 'm:sSub': return `${under(g('m:e'))}_{${g('m:sub')}}`
+    case 'm:sSubSup': return `${under(g('m:e'))}_{${g('m:sub')}}${sup(g('m:sup'))}`
     case 'm:sPre': return `{}_{${g('m:sub')}}^{${g('m:sup')}}${g('m:e')}`
-    case 'm:rad': { const d = g('m:deg'); return `\\sqrt${d ? `[${d}]` : ''}{${g('m:e')}}` }
+    case 'm:rad': { const d = g('m:deg'); return `\\sqrt${d ? `[${d.includes(']') ? `{${d}}` : d}]` : ''}{${g('m:e')}}` }
     case 'm:nary': {
       const c = val(p, 'm:chr') ?? '∫', a = g('m:sub'), b = g('m:sup')
       return `${NARY[c] ?? mathText(c).trim()}${a ? `_{${a}}` : ''}${b ? `^{${b}}` : ''} ${g('m:e')} `
@@ -90,8 +95,8 @@ function el(x: Node): string {
         const k = arr[1] === 'matrix' && ({ '()': 'p', '[]': 'b', '||': 'v', '{}': 'B', '‖‖': 'V' } as Record<string, string>)[a + b]
         if (k) return `\\begin{${k}matrix}${arr[2]}\\end{${k}matrix}`
       }
-      const big = /\\(frac|sum|prod|int|sqrt|begin|binom)/.test(inner) || !a || !b, F = (c: string) => FENCE[c] ?? mathText(c).trim()
-      return big ? `\\left${F(a)}${/[a-z]$/.test(F(a)) ? ' ' : ''}${inner}\\right${F(b)}` : `${F(a)}${inner}${F(b)}`
+      const big = /\\(frac|sum|prod|int|sqrt|begin|binom)/.test(inner) || !a || !b, F = (c: string) => FENCE[c] ?? mathText(c).trim(), grows = (c: string) => c in FENCE || /^[()[\]/]$/.test(c)
+      return big ? `${grows(a) ? `\\left${F(a)}` : `${F(a)}\\left.`}${/[a-z]$/.test(F(a)) ? ' ' : ''}${inner}\\right${grows(b) ? F(b) : `.${F(b)}`}` : `${F(a)}${inner}${F(b)}`
     }
     case 'm:func': { const f = g('m:fName'); return `${/^\\(text|mathrm)\{([A-Za-z]+)\}$/.test(f) ? f.replace(/^\\\w+/, '\\operatorname') : f}${/^\(/.test(g('m:e')) ? '' : ' '}${g('m:e')} ` }
     case 'm:limLow': { const e = g('m:e'); return /^\\(lim|max|min|sup|inf|sum|prod)$/.test(e) ? `${e}_{${g('m:lim')}} ` : `\\underset{${g('m:lim')}}{${e}}` }
@@ -101,10 +106,12 @@ function el(x: Node): string {
     case 'm:groupChr': { const c = val(p, 'm:chr') ?? '⏟'; return c === '⏞' ? `\\overbrace{${g('m:e')}}` : c === '⏟' ? `\\underbrace{${g('m:e')}}` : `\\overset{${mathText(c).trim()}}{${g('m:e')}}` }
     case 'm:borderBox': return `\\boxed{${g('m:e')}}`
     case 'm:m': return `\\begin{matrix}${kids(x, 'm:mr').map((r) => kids(r, 'm:e').map((e) => omml(e)).join(' & ')).join(' \\\\ ')}\\end{matrix}`
-    case 'm:eqArr': return `\\begin{aligned}${kids(x, 'm:e').map((e) => omml(e).replace(/\\&/g, '&')).join(' \\\\ ')}\\end{aligned}`
+    case 'm:eqArr': return `\\begin{aligned}${kids(x, 'm:e').map((e) => omml(e).replace(/\\&/g, '&')).join(' \\\\ ').replace(/^(?=\s*\[)/, '{}')}\\end{aligned}`
     case 'm:ctrlPr': case 'm:rPr': case '#': return ''
     default: return x.n.endsWith('Pr') ? '' : body(x)
   }
 }
 const base = (s: string) => (!s ? '{}' : s.length === 1 || /^\w_\{[^{}]*\}$/.test(s) || /^\\[a-zA-Z]+$/.test(s) || /^\\(vec|hat|bar|dot|mathrm|text|mathbb|boldsymbol|overline)\{[^{}]*\}$/.test(s) || /^\([^()]*\)$/.test(s) || /^\\left[\s\S]*\\right.$/.test(s) ? s : `{${s}}`)
+/** What a subscript goes under. One that already has a subscript needs braces, or LaTeX stops. */
+const under = (s: string) => (s.endsWith('}') && s.includes('_{') && !s.startsWith('\\') ? `{${s}}` : base(s))
 const sup = (s: string) => (/^'+$/.test(s) ? s : s === '^{\\circ}' ? s : `^{${s}}`)

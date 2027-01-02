@@ -2,51 +2,11 @@ import { api, q } from './api'
 import { docs, editor, onEdit, type OpenDoc } from './docs'
 import type { monaco } from './monaco'
 import { pdfjs, type PdfView } from './pdf'
+import { blockAt } from '../../shared/blocks'
 import { renderBlock, type Ctx } from './render'
 import { active, IMAGE, index, P, project, pub, root, settings } from './state'
 import type { Rect } from '../../server/synctex'
 
-const SECTION = /^\s*\\(part|chapter|section|subsection|subsubsection)\b/
-const EDGE = /\\(begin|end)\s*\{document\}|\\(maketitle|tableofcontents|printbibliography|appendix|newpage|clearpage|documentclass|usepackage)\b/
-
-/** Things that stand apart from the paragraph around them, even with no blank line between. */
-const APART = /\\(begin|end)\s*\{(equation|align|gather|multline|eqnarray|displaymath|flalign|alignat|figure|table|wrapfigure|itemize|enumerate|description|quote|quotation|center|longtable|verbatim|lstlisting|minted|algorithm|abstract)\*?\}/
-/** The lines that make up the block around the cursor: a paragraph, a list, a figure, an equation. */
-export function blockAt(m: monaco.editor.ITextModel, line: number): { from: number; to: number } | undefined {
-  const n = m.getLineCount(), get = (i: number) => m.getLineContent(i)
-  const code = (i: number) => get(i).replace(/(^|[^\\])%.*$/, '$1')
-  let inDoc = false, hasDoc = false
-  for (let i = 1; i <= n; i++) if (/\\begin\s*\{document\}/.test(code(i))) { hasDoc = true; inDoc = line > i; break }
-  if (hasDoc && !inDoc) return
-  if (!get(line).trim() || EDGE.test(code(line))) return
-  if (SECTION.test(code(line))) return { from: line, to: line }
-  // Climb out of any environments around the cursor.
-  let from = line, to = line, depth = 0
-  for (let i = line, d = 0; i >= Math.max(1, line - 250); i--) {
-    if (EDGE.test(code(i)) || (SECTION.test(code(i)) && !d)) break
-    for (const x of [...code(i).matchAll(/\\(begin|end)\s*\{([^}]*)\}/g)].reverse()) {
-      if (x[1] === 'end') { if (i !== line) d++ }
-      else if (d) d--
-      else if (x[2] !== 'document') { from = i; depth++ }
-    }
-  }
-  if (depth) for (let i = from, d = 0; i <= Math.min(n, from + 400); i++) {
-    for (const x of code(i).matchAll(/\\(begin|end)\s*\{([^}]*)\}/g)) d += x[1] === 'begin' ? 1 : -1
-    if (d <= 0) { to = i; break }
-    to = Math.max(line, i)
-  }
-  if (depth && APART.test(code(from))) return { from, to }
-  const stop = (i: number) => !get(i).trim() || SECTION.test(code(i)) || EDGE.test(code(i)) || APART.test(code(i))
-  while (from > 1 && !stop(from - 1) && to - from < 150) {
-    from--
-    if (/\\end\s*\{/.test(code(from)) && !/\\begin\s*\{/.test(code(from))) for (let d = 1; from > 1 && d > 0; ) { from--; for (const x of code(from).matchAll(/\\(begin|end)\s*\{/g)) d += x[1] === 'end' ? 1 : -1 }
-  }
-  while (to < n && !stop(to + 1) && to - from < 150) {
-    to++
-    if (/\\begin\s*\{/.test(code(to)) && !/\\end\s*\{/.test(code(to))) for (let d = 1; to < n && d > 0; ) { to++; for (const x of code(to).matchAll(/\\(begin|end)\s*\{/g)) d += x[1] === 'begin' ? 1 : -1 }
-  }
-  return { from, to }
-}
 
 export function imageUrl(name: string): string | undefined {
   const r = root.value, p = project.value
@@ -78,7 +38,9 @@ export class LiveOverlay {
   private below = document.createElement('canvas')
   private dock: HTMLElement
   private edits: { start: number; oldEnd: number; newEnd: number; path: string }[] = []
-  private marks = new Map<number, number>()
+  private marks = new Map<number, { n: number; text: Map<string, string> }>()
+  /** The words that the page on screen was made from. */
+  private made = new Map<string, string>()
   private anchor?: { key: string; rect?: Rect; found?: Promise<void>; moved?: boolean }
   private aimed = 0
   private raf = 0
@@ -86,7 +48,11 @@ export class LiveOverlay {
   private snipFor = ''
   private snipHtml?: HTMLCanvasElement
   private shown = false
+  /** A drawing is on its way. Until it’s here, the page keeps the one it has. */
+  private drawing = false
   private since = 0
+  private typed = 0
+  private looked = 0
 
   constructor(private view: PdfView, dock: HTMLElement) {
     this.dock = dock
@@ -95,12 +61,16 @@ export class LiveOverlay {
     this.below.className = 'live-below'
     this.box.append(this.below, this.body)
     onEdit.add(this.edit)
+    for (const k of ['wheel', 'pointerdown', 'keydown', 'touchmove']) view.el.addEventListener(k, this.look, { passive: true })
     view.onScale = () => this.place()
     view.onRender = (n) => { if (this.shown && this.anchor?.rect?.page === n) this.place() }
   }
+  private look = () => { this.looked = performance.now() }
   private edit = (d: OpenDoc, e: monaco.editor.IModelContentChangedEvent) => {
     for (const c of e.changes) this.edits.push({ start: c.range.startLineNumber, oldEnd: c.range.endLineNumber, newEnd: c.range.startLineNumber + c.text.split('\n').length - 1, path: d.path })
-    if (d.path !== active.value || !settings.value.live) return
+    if (d.path !== active.value) return
+    this.typed = performance.now()
+    if (!settings.value.live) return
     this.since ||= performance.now()
     cancelAnimationFrame(this.raf)
     this.raf = requestAnimationFrame(() => void this.show())
@@ -115,26 +85,38 @@ export class LiveOverlay {
     }
     return line
   }
-  building(id: number) { this.marks.set(id, this.edits.length) }
+  building(id: number) { this.marks.set(id, { n: this.edits.length, text: new Map([...docs].map(([p, d]) => [p, d.model.getValue()])) }) }
+  /** Words that are typed and taken straight out again change nothing, so no new page will come to clear them away. */
+  private undone() {
+    if (!this.edits.length || this.marks.size || !this.edits.every((x) => { const m = docs.get(x.path)?.model, was = this.made.get(x.path); return m && m.getValueLength() === was?.length && m.getValue() === was })) return false
+    this.edits = []
+    return true
+  }
+  /** Remember the words of files that haven't been touched since this page was made. */
+  private note() { for (const [p, d] of docs) if (!this.edits.some((x) => x.path === p)) this.made.set(p, d.model.getValue()) }
   /** A new page is on screen. Forget what it already includes. */
   published(id: number) {
-    const n = this.marks.get(id)
-    if (n !== undefined) {
-      this.edits.splice(0, n)
-      for (const [k, v] of this.marks) if (k <= id) this.marks.delete(k); else this.marks.set(k, v - n)
+    // A full build isn't announced, but it has everything that the builds before it had.
+    const last = [...this.marks].filter(([k]) => k <= id).sort((a, b) => a[0] - b[0]).at(-1)?.[1]
+    if (last) {
+      this.edits.splice(0, last.n)
+      this.made = last.text
+      for (const [k, v] of this.marks) if (k <= id) this.marks.delete(k); else v.n -= last.n
     }
+    this.note()
     this.anchor = undefined
-    if (!this.edits.length) this.hide()
+    if (!this.edits.length || this.undone()) { this.hide(); void this.follow() }
     else if (this.shown) void this.show()
     this.aim()
   }
   hide() { this.shown = false; this.box.remove(); this.dock.replaceChildren(); this.dock.hidden = true; this.snipHtml = undefined; this.snipFor = '' }
 
   private async show() {
+    if (this.undone()) return this.hide()
     const path = active.value, d = path && docs.get(path), r = root.value
     if (!d || !r || !editor || !/\.(tex|tikz)$/.test(path)) return
     const at = editor.getPosition()!.lineNumber, b = blockAt(d.model, at)
-    if (!b) return this.hide()
+    if (!b || (index.value?.root === r && !index.value.files.includes(path))) return this.hide()
     const src = d.model.getValueInRange({ startLineNumber: b.from, startColumn: 1, endLineNumber: b.to, endColumn: 1e6 })
     if (src.length > 30_000) return
     const ctx: Ctx = { ix: index.value, image: imageUrl }
@@ -146,15 +128,28 @@ export class LiveOverlay {
     if (ctx.needsTex) this.real(src, r)
     else { this.snipHtml = undefined; this.snipFor = '' }
     if (this.snipHtml) this.body.replaceChildren(this.snipHtml)
+    this.drawing = !!ctx.needsTex && !this.snipHtml
 
     const a = this.seek(path, b, r)
     if (a.found) { await a.found; if (this.anchor !== a) return }
-    if (a.rect && !a.moved && settings.value.follow) {
-      const now = editor.getPosition()!, before = d.model.getValueInRange({ startLineNumber: b.from, startColumn: 1, endLineNumber: Math.max(b.from, now.lineNumber), endColumn: now.column }).length
-      this.view.reveal(spot(a.rect, before / Math.max(1, src.length)))
-    }
+    if (a.rect && !a.moved && settings.value.follow) this.view.reveal(spot(a.rect, this.through(d, b)))
     a.moved = true
     if (this.shown) this.place()
+  }
+  /** How far through its block the cursor is, from 0 to 1. */
+  private through(d: OpenDoc, b: { from: number; to: number }) {
+    const now = editor!.getPosition()!, size = (endLineNumber: number, endColumn: number) => d.model.getValueLengthInRange({ startLineNumber: b.from, startColumn: 1, endLineNumber, endColumn })
+    return size(Math.max(b.from, now.lineNumber), now.column) / Math.max(1, size(b.to, d.model.getLineMaxColumn(b.to)))
+  }
+  /** A new page can push what you’re writing out of sight, such as when a contents list grows. Bring it back, unless you’ve gone to look at something else. */
+  private async follow() {
+    const path = active.value, d = path && docs.get(path), r = root.value
+    if (!d || !r || !editor || !settings.value.follow || this.typed <= this.looked || !/\.(tex|tikz)$/.test(path)) return
+    const b = blockAt(d.model, editor.getPosition()!.lineNumber)
+    if (!b) return
+    const a = this.seek(path, b, r)
+    if (a.found) await a.found
+    if (this.anchor === a && a.rect && !a.moved && this.typed > this.looked) { a.moved = true; this.view.reveal(spot(a.rect, this.through(d, b))) }
   }
   /** Find where a block sits on the page. */
   private seek(path: string, b: { from: number; to: number }, r: string) {
@@ -172,6 +167,7 @@ export class LiveOverlay {
       if (!d || !r || !editor || !pub.value || !settings.value.live || !/\.(tex|tikz)$/.test(path)) return
       const b = blockAt(d.model, editor.getPosition()!.lineNumber)
       if (b) this.seek(path, b, r)
+      if (!this.made.has(path)) this.note()
     }, 60)
   }
   /** Circuits, plots and the like need real TeX: typeset just this block, which takes well under a second. */
@@ -190,12 +186,14 @@ export class LiveOverlay {
       void doc.loadingTask.destroy()
       if (this.snipFor !== src || !this.shown) return
       this.snipHtml = c
+      this.drawing = false
       this.body.replaceChildren(c)
       this.place()
     }, 160)
   }
   private place() {
     if (!this.shown) return
+    if (this.drawing) { this.box.remove(); this.dock.hidden = true; return }
     const r = this.anchor?.rect, page = r && this.view.pages[r.page - 1]
     const ix = index.value, s = this.view.scale
     this.body.className = `live-body f-${ix?.font ?? 'cm'}`
@@ -230,5 +228,5 @@ export class LiveOverlay {
   }
   /** How long the last keystroke took to reach the page, for the tests. */
   private timed() { if (this.since) { this.box.dataset.lag = (performance.now() - this.since).toFixed(1); this.since = 0 } }
-  destroy() { onEdit.delete(this.edit); cancelAnimationFrame(this.raf); clearTimeout(this.snip); clearTimeout(this.aimed); this.hide() }
+  destroy() { onEdit.delete(this.edit); for (const k of ['wheel', 'pointerdown', 'keydown', 'touchmove']) this.view.el.removeEventListener(k, this.look); cancelAnimationFrame(this.raf); clearTimeout(this.snip); clearTimeout(this.aimed); this.hide() }
 }

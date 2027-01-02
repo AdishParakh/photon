@@ -1,0 +1,4 @@
+.graph .formula { display: flex; align-items: center; gap: 8px; margin: 10px 0 5px } .graph .formula input { flex: 1 }
+.graph .guess { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px 10px; margin: 8px 0 } .graph .guess label { display: flex; align-items: center; gap: 6px } .graph .guess input { flex: 1 }
+.graph .facts .from { color: var(--soft); margin-top: 6px } .graph .facts .vals { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px } .graph .facts ~ .hint, .graph .tick + .hint { margin: 6px 0 }
+.sketch line.fit { stroke-width: 1.2 }

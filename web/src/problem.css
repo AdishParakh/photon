@@ -1,0 +1,6 @@
+.problem .prob .btn { width: auto; padding: 3px 10px } .problem.after { opacity: .75 } .problem.after span { color: var(--soft) } .problem.open { background: var(--raise); border-block: 1px solid var(--line); margin-top: -1px } .problem.open .prob span { font-weight: 650 } .problem .done { background: var(--green) }
+.why { padding: 0 14px 10px 29px; display: grid; gap: 7px; max-width: 860px } .why p { margin: 0 } .why small { color: var(--soft); margin: 0 }
+.way { display: flex; flex-wrap: wrap; gap: 5px 10px; align-items: flex-start } .probs .way .btn { display: inline-flex; width: auto; padding: 4px 11px; gap: 6px }
+.change { display: grid; gap: 2px; flex: 1 1 300px; min-width: 0 } .why code { font: 12px/1.55 Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; display: block; padding: 2px 8px; border-radius: 4px; background: var(--panel) }
+.why code.was { border-left: 3px solid var(--red) } .why code.now { border-left: 3px solid var(--green) } .why mark { color: inherit; border-radius: 2px } .was mark { background: color-mix(in srgb, var(--red) 24%, transparent) } .now mark { background: color-mix(in srgb, var(--green) 26%, transparent) }
+.why summary { color: var(--soft); cursor: pointer } .why details code { margin-top: 4px }

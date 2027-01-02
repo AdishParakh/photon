@@ -36,6 +36,10 @@ test('data is read from spreadsheets and typing', () => {
   assert.deepEqual(parseData('1 2 0.1 0.2').points[0], { x: 1, y: 2, dx: 0.1, dy: 0.2 })
   assert.deepEqual(parseData('1,5;2,5').points[0], { x: 1.5, y: 2.5 })
   assert.deepEqual(parseData('1 2\nx y\n−3 4e2').bad, [2]); assert.equal(parseData('−3 4e2').points[0].x, -3)
+  // A spreadsheet writes 1500 as 1,500 in one country and one and a half as 1,500 in another.
+  const is = (s: string, want: number[][]) => assert.deepEqual(parseData(s).points.map((p) => [p.x, p.y]), want, s)
+  is('1\t1,500\n2\t2,250.5', [[1, 1500], [2, 2250.5]]); is('1\t12 500\n2\t1,234,567', [[1, 12500], [2, 1234567]]); is('0,5\t1,500\n1,5\t2,250', [[0.5, 1.5], [1.5, 2.25]]); is('0.5\t1,500\n1.5\t2,250', [[0.5, 1500], [1.5, 2250]]); is('1,5 2,7\n2,5 4,1', [[1.5, 2.7], [2.5, 4.1]])
+  const ask = parseData('1\t1,500\n2\t2,250'); assert.deepEqual([ask.points, ask.odd], [[], '1,500'])
 })
 test('lines and curves match known answers', () => {
   const pts = [1, 2, 3, 4, 5]

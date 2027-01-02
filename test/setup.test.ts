@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import test from 'node:test'
+import { TEX_ARCH } from '../server/config.ts'
 import { checkSignature, closure, MODULES, needs, owner, readList, release } from '../server/setup.ts'
 import { start } from './help.ts'
 
@@ -32,9 +33,9 @@ test('only a signature from a known key over exactly this data is accepted', () 
 })
 
 test('the package list is read, and everything a package needs comes with it', () => {
-  const list = readList(['name 00texlive.config\ndepend release/2026', 'name a\ndepend b\ndepend bin.ARCH\ncontainersize 5\ncontainerchecksum ff\nrunfiles size=1\n texmf-dist/tex/latex/a/a.sty\n texmf-dist/tex/latex/a/x.cls', 'name b\ndepend a', 'name bin.universal-darwin'].join('\n\n'))
+  const list = readList(['name 00texlive.config\ndepend release/2026', 'name a\ndepend b\ndepend bin.ARCH\ncontainersize 5\ncontainerchecksum ff\nrunfiles size=1\n texmf-dist/tex/latex/a/a.sty\n texmf-dist/tex/latex/a/x.cls', 'name b\ndepend a', `name bin.${TEX_ARCH}`].join('\n\n'))
   assert.equal(release(list), '2026')
-  assert.deepEqual(closure(list, ['a']).map((p) => p.name).sort(), ['a', 'b', 'bin.universal-darwin'])
+  assert.deepEqual(closure(list, ['a']).map((p) => p.name).sort(), ['a', 'b', `bin.${TEX_ARCH}`])
   assert.equal(owner(list, 'x.cls'), 'a'); assert.equal(owner(list, 'nope.sty'), undefined); assert.equal(list.get('a')!.size, 5)
   assert.deepEqual(needs('% \\usepackage{no}\n\\RequirePackage[x=1]{one, two}[2020/01/01]\\LoadClass{base}\\usepackage{\\name}'), ['one.sty', 'two.sty', 'base.cls'])
 })

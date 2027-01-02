@@ -5,7 +5,7 @@ import { canIsolate } from './compile.ts'
 import { defaultDirs } from './config.ts'
 
 // photon-server              a shared server with accounts
-// photon-server --desktop    what the Mac app runs, in a browser instead
+// photon-server --desktop    what the desktop app runs, in a browser instead
 const desktop = process.argv.includes('--desktop')
 const mode = desktop ? 'desktop' : 'hosted'
 const env = process.env

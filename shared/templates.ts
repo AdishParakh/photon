@@ -530,7 +530,7 @@ const STUDY: More[] = [
     make: main((n, o) => head('poster', `\\documentclass[25pt, a0paper, ${o === 'landscape' ? 'landscape' : 'portrait'}]{tikzposter}`, r`\usepackage[T1]{fontenc}
 \usepackage{amsmath, graphicx, booktabs}
 \usetheme{Simple}
-` + HINT + '\n' + TC) + r`\tikzposterlatexaffectionproofoff
+` + POSTER + '\n' + HINT + '\n' + TC) + r`\tikzposterlatexaffectionproofoff
 
 \title{` + n + r`}
 \author{Your Name}
@@ -1198,6 +1198,12 @@ export const BY: Record<Cat, More[]> = {
   journal: [...study.filter((m) => m.id === 'paper').map((m) => ({ ...m, name: 'Two-column preprint', about: 'A clean paper for arXiv or a class', takes: false })), ...JOURNALS],
   apply: [...apply.slice(0, 2), ...APPLY, ...apply.slice(2)],
 }
+/** A poster leaves out figures and tables that LaTeX would move about, so there they stay where they're put, as wide as their column. */
+export const POSTER = r`% A poster can’t move figures and tables about, so they stay where you put them.
+\usepackage{caption}
+\renewenvironment{figure}[1][]{\par\medskip\noindent\minipage{\linewidth}\captionsetup{type=figure}}{\endminipage\par\medskip}
+\renewenvironment{table}[1][]{\par\medskip\noindent\minipage{\linewidth}\captionsetup{type=table}}{\endminipage\par\medskip}
+\AtBeginDocument{\ifdefined\pgfplotsset\pgfplotsset{max space between ticks=120}\fi}`
 export const MORE: More[] = CATS.flatMap(([c]) => BY[c])
 export const findMore = (id?: string) => MORE.find((m) => m.id === id)
 
@@ -1207,7 +1213,7 @@ export function fill(m: More, name: string, opt: string | undefined, from: { tit
   let pre = t.slice(0, open)
   if (from.title) pre = pre.replace(/\\title\{.*\}/, () => `\\title{${from.title}}`)
   const has = (l: string) => { const p = /\\usepackage(?:\[[^\]]*\])?\{([^}]*)\}/.exec(l)?.[1]; return !!p && !p.includes(',') && new RegExp(`\\\\usepackage(\\[[^\\]]*\\])?\\{([^}]*,\\s*)?${p}(\\s*,[^}]*)?\\}`).test(pre) }
-  const need = ['\\usepackage{amsmath, amssymb}', '\\usepackage{array}', ...(from.extra ?? '').split('\n')].filter((l) => l.trim() && !has(l))
+  const need = ['amsmath', 'amssymb', 'array', ...(from.body.includes('\\toprule') ? ['booktabs'] : []), ...(from.body.includes('\\includegraphics') ? ['graphicx'] : [])].map((x) => `\\usepackage{${x}}`).concat((from.extra ?? '').split('\n')).filter((l) => l.trim() && !has(l))
   // hyperref goes last, so the import's packages go before it.
   const at = pre.search(/\\usepackage(\[[^\]]*\])?\{hyperref\}/), cut = at < 0 ? pre.length : at
   const body = t.slice(open, start).replace(/\n\\begin\{abstract\}[\s\S]*?\\end\{abstract\}/, '').replace(/\n\\newpage/, '')

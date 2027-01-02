@@ -415,7 +415,7 @@ export function fromPdf(doc: PdfLayout): FromPdf {
     const cells = rows.map((r) => r.map((c) => (c.runs.length ? paragraph([c, ...(c.more ?? [])]).tex : ''))), k = cells[0].length, long = cells[0].map((_, i) => Math.max(...rows.map((r) => [r[i], ...(r[i].more ?? [])].reduce((n, l) => n + l.text.length, 0))))
     const wide = long.reduce((a, b) => a + Math.max(4, b), 0) > 78, sum = long.reduce((a, b) => a + Math.min(60, Math.max(8, b)), 0)
     const spec = wide ? long.map((c) => `>{\\raggedright\\arraybackslash}p{${((Math.min(60, Math.max(8, c)) / sum) * (0.96 - k * 0.025)).toFixed(2)}\\textwidth}`).join('') : 'l' + 'c'.repeat(k - 1)
-    const out = cells.map((r) => `    ${r.join(' & ')} \\\\`)
+    const out = cells.map((r) => `    ${/^[[*]/.test(r[0]) ? '{}' : ''}${r.join(' & ')} \\\\`) // after a \\\\ LaTeX would take the [ or * as part of it
     return `${wide ? '  \\small\n' : ''}  \\begin{tabular}{${spec}}\n    \\toprule\n${out[0]}\n    \\midrule\n${out.slice(1).join('\n')}\n    \\bottomrule\n  \\end{tabular}`
   }
 

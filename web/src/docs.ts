@@ -1,13 +1,14 @@
 import * as Y from 'yjs'
 import { WebsocketProvider } from 'y-websocket'
+import { COLOURS, colourOf } from '../../shared/merge'
+import { signal } from '@preact/signals'
 import { api, q } from './api'
 import { languageOf, monaco } from './monaco'
 import { active, canEdit, me, P, project, tabs, toast } from './state'
 
-const COLOURS = ['#c8372d', '#1b7f5c', '#8a4fb0', '#c26a12', '#2563b8', '#a8326f', '#4d7a18', '#0f7f8c']
-export const colourOf = (id: string) => COLOURS[[...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % COLOURS.length]
+export { colourOf }
 
-export interface OpenDoc { path: string; id: string; y: Y.Doc; text: Y.Text; model: monaco.editor.ITextModel; provider: WebsocketProvider; undo: Y.UndoManager; readOnly: boolean; view?: monaco.editor.ICodeEditorViewState | null; close: () => void }
+export interface OpenDoc { path: string; id: string; y: Y.Doc; text: Y.Text; model: monaco.editor.ITextModel; provider: WebsocketProvider; undo: Y.UndoManager; readOnly: boolean; /** Until when changes belong to the step before, so that one undo takes back a piece together with what it needed. */ joined: number; view?: monaco.editor.ICodeEditorViewState | null; close: () => void }
 export const docs = new Map<string, OpenDoc>()
 const opening = new Map<string, Promise<OpenDoc>>()
 export let editor: monaco.editor.IStandaloneCodeEditor | undefined
@@ -29,7 +30,8 @@ async function connect(path: string): Promise<OpenDoc> {
   const provider = new WebsocketProvider(`${location.origin.replace(/^http/, 'ws')}/ws/doc/${project.value!.id}`, info.docId, y, { disableBc: true, maxBackoffTime: 4000 })
   const who = me.value!.who!
   const uid = project.value!.remote ? `${who.id}:${me.value!.settings?.displayName ?? ''}` : who.id
-  provider.awareness.setLocalStateField('user', { name: who.name, id: uid, color: colourOf(uid) })
+  // Until they give Photon their name, the person on this computer is called Me, which would puzzle a friend.
+  provider.awareness.setLocalStateField('user', { name: who.kind === 'local' && who.name === 'Me' ? (project.value!.remote ? 'A friend' : 'Owner') : who.name, id: uid, color: colourOf(uid) })
   provider.on('connection-close', (e: { code: number } | null) => {
     if (e?.code === 4404 || e?.code === 4403) { provider.shouldConnect = false; void replaced(doc) }
   })
@@ -42,7 +44,7 @@ async function connect(path: string): Promise<OpenDoc> {
   model.setEOL(monaco.editor.EndOfLineSequence.LF)
   const origin = { local: true }
   const undo = new Y.UndoManager(text, { trackedOrigins: new Set([origin]), captureTimeout: 500 })
-  let applying = false
+  let applying = false, began = 0
   const observer = (e: Y.YTextEvent, tr: Y.Transaction) => {
     if (tr.origin === origin) return
     applying = true
@@ -65,6 +67,8 @@ async function connect(path: string): Promise<OpenDoc> {
   }
   text.observe(observer)
   const sub = model.onDidChangeContent((e) => {
+    // One undo takes back a line, or a couple of seconds of typing. Without this, writing steadily is all one step.
+    if (!applying && Date.now() > doc.joined && (Date.now() - began > 2000 || e.changes.some((c) => c.text.includes('\n')))) { undo.stopCapturing(); undo.captureTimeout = 500; began = Date.now() }
     if (!applying) y.transact(() => {
       for (const c of [...e.changes].sort((a, b) => b.rangeOffset - a.rangeOffset)) {
         if (c.rangeLength) text.delete(c.rangeOffset, c.rangeLength)
@@ -74,13 +78,20 @@ async function connect(path: string): Promise<OpenDoc> {
     onEdit.forEach((f) => f(doc, e))
   })
   const doc: OpenDoc = {
-    path, id: info.docId, y, text, model, provider, undo, readOnly: info.readOnly || !canEdit.value,
+    path, id: info.docId, y, text, model, provider, undo, readOnly: info.readOnly || !canEdit.value, joined: 0,
     close() { docs.delete(doc.path); text.unobserve(observer); sub.dispose(); undo.destroy(); provider.destroy(); y.destroy(); model.dispose() },
   }
   docs.set(path, doc)
   return doc
 }
 
+/** Start a step that what comes next belongs to as well. */
+export function join(d: OpenDoc) { if (Date.now() > d.joined) d.undo.stopCapturing(); d.undo.captureTimeout = 3000; d.joined = Date.now() + 3000 }
+/** End the step, so that the next change is one of its own. */
+export function part(d?: OpenDoc) { if (d) { d.joined = 0; d.undo.captureTimeout = 500; d.undo.stopCapturing() } }
+
+/** Goes up when an open file was swapped for a new copy, so the editor takes the new one. */
+export const swapped = signal(0)
 /** The file was deleted, or swapped for a new copy. Reopen it if it's still there, otherwise close its tab. */
 async function replaced(doc: OpenDoc) {
   const path = doc.path, wasActive = active.value === path
@@ -89,7 +100,7 @@ async function replaced(doc: OpenDoc) {
   await new Promise((r) => setTimeout(r, 400))
   try {
     await api('GET', P('/doc') + q({ path }))
-    if (wasActive) { active.value = undefined; active.value = path }
+    if (wasActive && active.value === path) swapped.value++
   } catch {
     if (tabs.value.includes(path)) { closeTab(path); toast(`${path} was removed.`) }
   }
@@ -107,12 +118,12 @@ export function renamed(from: string, to: string) {
   if (active.value) active.value = map(active.value)
 }
 
-let pendingLine: number | undefined
+let pendingLine: [line: number, col: number] | undefined
 /** Open a file in a tab, at a line if given. */
 export function go(path: string, line?: number, col = 1) {
   if (!tabs.value.includes(path)) tabs.value = [...tabs.value, path]
   if (active.value === path && docs.has(path)) { if (line) jump(line, col) }
-  else { pendingLine = line; active.value = path }
+  else { pendingLine = line ? [line, col] : undefined; active.value = path }
 }
 export function jump(line: number, col = 1) {
   if (!editor?.getModel()) return

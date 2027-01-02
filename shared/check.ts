@@ -60,7 +60,8 @@ export function checkDoc(d: CheckInput): Report {
     if (who.size && !found && !F.some((f) => /author/.test(f.text))) good.push('Your name isn’t in it.')
     some('fix', pre.filter((l) => /\\newcommand\{\\ib\w+\}\{\s*(abc123|\\ldots(\{\})?|…)?\s*\}/.test(l.t) || /\\title\{.*\\ldots/.test(l.t)), (k) => `${many(k, 'blank')} left at the top of the document.`)
   }
-  some('fix', body.filter((l) => /\\hint\s*\{/.test(l.t)), (k) => `${many(k, 'grey template note')} still showing. Delete ${k === 1 ? 'it' : 'them'}, or change “hints” to “nohints” near the top.`)
+  const hide = pre.some((l) => /\\usepackage\[[^\]]*\bhints\b[^\]]*\]\{ibstyle\}/.test(l.t))
+  some('fix', body.filter((l) => /\\hint\s*\{/.test(l.t)), (k) => `${many(k, 'grey template note')} still showing. Delete ${k === 1 ? 'it' : 'them'}${hide ? ', or change “hints” to “nohints” near the top' : ''}.`)
   some('fix', body.filter((l) => /\b(TODO|FIXME|XXX|TBC|TBD)\b|\\todo\b|\blorem ipsum\b|\[(citation needed|insert[^\]]*)\]/i.test(l.t) && !/\\label/.test(l.t)), (k) => `${many(k, 'reminder')} to yourself, such as TODO.`)
   some('look', body.filter((l) => /(^|[^?])\?\?($|[^?])/.test(l.t)), (k) => `“??” appears ${k === 1 ? 'once' : `${k} times`}.`)
 
@@ -92,7 +93,7 @@ export function checkDoc(d: CheckInput): Report {
   if (entries.size) {
     if (!cited.has('*')) {
       const spare = [...entries].filter(([k]) => !cited.has(k))
-      if (spare.length) add('look', `${many(spare.length, 'source')} in your list ${spare.length === 1 ? 'is' : 'are'} never cited: ${spare.slice(0, 6).map(([k]) => k).join(', ')}${spare.length > 6 ? '…' : ''}.`, spare[0][1].at); else good.push(`All ${entries.size} sources are cited.`)
+      if (spare.length) add('look', `${many(spare.length, 'source')} in your list ${spare.length === 1 ? 'is' : 'are'} never cited: ${spare.slice(0, 6).map(([k]) => k).join(', ')}${spare.length > 6 ? '…' : ''}.`, spare[0][1].at); else good.push(entries.size === 1 ? 'Your one source is cited.' : `All ${entries.size} sources are cited.`)
     }
     for (const [k, e] of entries) {
       if (!cited.has(k) && !cited.has('*')) continue

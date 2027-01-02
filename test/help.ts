@@ -11,7 +11,10 @@ export const until = async <T>(f: () => T | Promise<T>, what: string, ms = 25_00
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 60))) { const v = await f(); if (v) return v }
   throw new Error(`Gave up waiting for ${what}`)
 }
+/** Each test file runs in a process of its own, several at once, so each gets its own hundred ports. Two wanting the same one made the second fail, or wait for ever. */
+const mine = (port: number) => 10_000 + (process.pid % 390) * 100 + (port % 100)
 export async function start(port: number, mode: 'desktop' | 'hosted' = 'desktop') {
+  port = mine(port)
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'photon-test-')))
   process.env.PHOTON_PROJECTS = path.join(dir, 'projects') // never the real documents folder
   process.env.PAR_GLOBAL_TEMP ??= path.join(dir, 'par') // biber unpacks itself here, once for each test file

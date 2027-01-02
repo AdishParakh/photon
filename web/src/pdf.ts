@@ -15,12 +15,14 @@ export class PdfView {
   private gen = 0
   private obs: ResizeObserver
   private timer = 0
+  private turn = 0
+  private loads = 0
   onPoint?: (page: number, x: number, y: number) => void
   onScale?: (s: number) => void
   onPage?: (n: number, of: number) => void
   onRender?: (page: number) => void
 
-  constructor(public el: HTMLElement) {
+  constructor(public el: HTMLElement, private margin = 32, private most = Infinity) {
     el.addEventListener('scroll', () => { this.soon(); this.report() }, { passive: true })
     el.addEventListener('dblclick', (e) => {
       const p = (e.target as HTMLElement).closest<HTMLElement>('.page')
@@ -40,14 +42,23 @@ export class PdfView {
     if (this.pages.length) this.onPage?.((i < 0 ? this.pages.length : i + 1), this.pages.length)
   }
 
+  /** Take the pages away, and forget any still on their way. */
+  clear() {
+    this.loads++; this.turn++; this.gen++
+    for (const p of this.pages) { if (p.canvas) p.canvas.width = 0; p.div.remove() }
+    this.pages = []
+    void this.doc?.loadingTask.destroy(); this.doc = undefined
+    this.onPage?.(0, 0)
+  }
   async load(url: string) {
-    const res = await fetch(url)
-    if (!res.ok) return false
+    const loads = this.loads, res = await fetch(url)
+    if (!res.ok || loads !== this.loads) return false
     const doc = await pdfjs.getDocument({ data: new Uint8Array(await res.arrayBuffer()), enableXfa: false }).promise
+    const sizes = await Promise.all(Array.from({ length: doc.numPages }, async (_, i) => { const v = (await doc.getPage(i + 1)).getViewport({ scale: 1 }); return [v.width, v.height] }))
+    if (loads !== this.loads) { void doc.loadingTask.destroy(); return false }
     const old = this.doc
     this.doc = doc
     this.gen++
-    const sizes = await Promise.all(Array.from({ length: doc.numPages }, async (_, i) => { const v = (await doc.getPage(i + 1)).getViewport({ scale: 1 }); return [v.width, v.height] }))
     while (this.pages.length > doc.numPages) this.pages.pop()!.div.remove()
     sizes.forEach(([w, h], i) => {
       let p = this.pages[i]
@@ -70,17 +81,21 @@ export class PdfView {
     if (!this.pages.length) return
     const at = this.el.scrollTop / Math.max(1, this.el.scrollHeight)
     const before = this.scale
-    this.scale = this.zoom === 'fit' ? Math.max(0.2, (this.el.clientWidth - 32) / Math.max(...this.pages.map((p) => p.w))) : this.zoom
+    this.scale = this.zoom === 'fit' ? Math.max(0.2, (this.el.clientWidth - this.margin) / Math.max(...this.pages.map((p) => p.w))) : this.zoom
     for (const p of this.pages) { p.div.style.width = `${p.w * this.scale}px`; p.div.style.height = `${p.h * this.scale}px` }
     if (before !== this.scale) { this.gen++; this.el.scrollTop = at * this.el.scrollHeight; this.onScale?.(this.scale) }
     if (redraw) this.soon()
   }
+  /** The pages on screen or close to it, the ones on screen first. */
+  private near() {
+    const top = this.el.scrollTop, bottom = top + this.el.clientHeight, seen = (p: Page) => p.div.offsetTop < bottom && p.div.offsetTop + p.div.offsetHeight > top
+    return this.pages.map((p, i) => ({ p, i })).filter(({ p }) => p.div.offsetTop < bottom + 500 && p.div.offsetTop + p.div.offsetHeight > top - 500).sort((a, b) => +seen(b.p) - +seen(a.p))
+  }
   private async draw() {
-    const top = this.el.scrollTop, bottom = top + this.el.clientHeight
-    const near = this.pages.map((p, i) => ({ p, i })).filter(({ p }) => p.div.offsetTop < bottom + 500 && p.div.offsetTop + p.div.offsetHeight > top - 500)
-    const seen = (p: Page) => p.div.offsetTop < bottom && p.div.offsetTop + p.div.offsetHeight > top
-    near.sort((a, b) => +seen(b.p) - +seen(a.p))
-    for (const { p, i } of near) await this.paint(p, i)
+    const turn = ++this.turn
+    for (const { p, i } of this.near()) { await this.paint(p, i); if (turn !== this.turn) return }
+    // Painting takes a while, and the view may have moved on since.
+    const near = this.near()
     for (const p of this.pages) if (p.canvas && !near.some((n) => n.p === p)) { p.canvas.width = 0; p.canvas.remove(); p.text?.remove(); p.links?.remove(); p.canvas = p.text = p.links = undefined; p.gen = 0 }
   }
   private async paint(p: Page, i: number) {
@@ -89,7 +104,7 @@ export class PdfView {
     const gen = this.gen, doc = this.doc
     p.busy = (async () => {
       const page = await doc.getPage(i + 1)
-      const dpr = Math.min(3, window.devicePixelRatio || 1), v = page.getViewport({ scale: this.scale * dpr })
+      const dpr = Math.min(3, window.devicePixelRatio || 1, Math.sqrt(this.most / (p.w * p.h)) / this.scale), v = page.getViewport({ scale: this.scale * dpr })
       const canvas = document.createElement('canvas')
       canvas.width = Math.floor(v.width); canvas.height = Math.floor(v.height)
       await page.render({ canvas, viewport: v }).promise

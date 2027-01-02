@@ -4,15 +4,30 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { findTool, texDir, toolEnv, pythonDir } from './config.ts'
-import { HttpError, run, type Running } from './util.ts'
+import { findTool, TEX_ARCH, texDir, toolEnv, pythonDir, venvPython, withPath } from './config.ts'
+import { HttpError, replace, run, type Running } from './util.ts'
 
 /** TeX Live's own public signing keys (tex-live@tug.org), by fingerprint. Nothing is installed unless one of these signed for it. */
 const KEYS: Record<string, string> = {
   'c78b82d8c79512f79cc0d7c80d5e5d9106bab6bc': '8PndcP29gimlk0S4BB6BqdaD9bTy--tlAGpzcrZxRkn9BIvfOHYl8UY_RxJKGCaIJNkygGwLpGYiXy0Aq1hZAe3teIbSg7wmDIVpfGTiDXAGcGeSS1mNCnykZ-qY2wZIkIKtthVhyZbf4dtXMDoH-9jeJRTJjnhK6SNM7JPlqt6P1kBGLCwFZIT0cBnNjitF9bR-Ya79PBx2HZu0m2ATK44HWXAE1BbHI4XFIBdQH8-GSg5_6QKVV-HOf927JJGNznJyeJNFwrLp-gp20N3mFxQ3Am962bDL0Ge0R8pt2q0wdeO6JbM0gnK1lroQjxlXMGUInZwIDzEXcR1V4DeaiQ',
   'd8f2f86057a857e42a88106a4ce1877e19438c70': 'v6J7H1MKYzozcyx5Q7HGBwxO1nw_Cg8pMYtxUDahyeuJ91-x2jV3qyhU-OGbUeoDwF1SDajhi1-6_F-8lKhdJRIYZimu0m2svlWVx4OgdDda0Vhbgxen4-elgLzXybXHrndP3DzKzlK_XRemKsvu-VaVCWxEsROmFaPwdJNa0sXbhzfrcx1uc3VKAmhim8eFMc8noxchnhwfXelYWwCylLfWgAfwRLVofeeGTIbgU3RYIji-ZlBYV_Gaa6EQAumSfkhRM1PPmlTP9Nx5IZYNqHhSr20efaECzbOdTMQYxl1ZdYC2B964voLmljRL0iphHCM7S0YmZFhhhZY2C4YG4Q',
 }
-const ARCH = 'universal-darwin'
+const ARCH = TEX_ARCH, WIN = process.platform === 'win32'
+/** Photon installs LaTeX on Windows the same way as on a Mac, with the same signature check. The “latex” job in .github/workflows/windows.yml tries it for real. If that stops working, make this false, and people are sent to TeX Live's own installer instead. */
+const TRIED_ON_WINDOWS = true
+const ELSEWHERE = WIN ? 'install TeX Live from tug.org/texlive/windows.html' : 'install MacTeX from tug.org/mactex'
+const COMPUTER = WIN ? 'computer' : 'Mac'
+/** Where TeX Live's installer keeps what Photon needs from it. On Windows it brings its own Perl, tar and xz, which Windows lacks. */
+export const kit = (platform: string = process.platform) => (platform === 'win32'
+  ? { file: 'install-tl.zip', xz: 'tlpkg/installer/xz/xz.exe', perl: 'tlpkg/tlperl/bin/perl.exe', extra: ['tlperl.windows', 'tlgs.windows', 'collection-wintools'] } // the installer adds these three by itself
+  : { file: 'install-tl-unx.tar.gz', xz: 'tlpkg/installer/xz/xz.universal-darwin', perl: '/usr/bin/perl', extra: [] as string[] })
+const KIT = kit()
+/** What the TeX Live installer is asked to do. It's told to touch nothing outside its folder: no PATH, no Start menu, no file types, no administrator. */
+export function profile(to: string, collections: string[], arch = ARCH): string {
+  const t = to.replace(/\\/g, '/')
+  return ['selected_scheme scheme-custom', `TEXDIR ${t}`, `TEXMFLOCAL ${t}/texmf-local`, `TEXMFSYSCONFIG ${t}/texmf-config`, `TEXMFSYSVAR ${t}/texmf-var`, `TEXMFHOME ${t}/texmf-local`, `TEXMFCONFIG ${t}/texmf-config`, `TEXMFVAR ${t}/texmf-var`,
+    `binary_${arch} 1`, ...collections.map((c) => `${c} 1`), 'instopt_adjustpath 0', 'instopt_adjustrepo 1', 'instopt_portable 1', 'instopt_letter 0', 'instopt_write18_restricted 1', 'tlpdbopt_install_docfiles 0', 'tlpdbopt_install_srcfiles 0', 'tlpdbopt_autobackup 0', 'tlpdbopt_desktop_integration 0', 'tlpdbopt_file_assocs 0', 'tlpdbopt_post_code 1', ...(arch === 'windows' ? ['tlpdbopt_w32_multi_user 0'] : []), ''].join('\n')
+}
 /** Enough for every template and lesson. Anything rarer is offered when a document asks for it. */
 export const BASE = ['collection-basic', 'collection-latex', 'collection-latexrecommended', 'collection-fontsrecommended', 'collection-latexextra', 'collection-mathscience', 'collection-pictures', 'collection-plaingeneric', 'collection-luatex',
   'latexmk', 'texcount', 'synctex', 'biber', 'biblatex', 'biblatex-apa', 'biblatex-mla', 'biblatex-ieee', 'biblatex-chicago', 'biblatex-nature', 'biblatex-science', 'biblatex-phys', 'biblatex-chem',
@@ -23,7 +38,7 @@ const stop = (m: string) => new HttpError(502, m)
 
 /** Checks an OpenPGP signature over `data`. Throws unless it was made by TeX Live. */
 export function checkSignature(data: Buffer, armoured: string, keys = KEYS) {
-  const bad = () => stop('The download isn’t signed by TeX Live, so nothing was installed. Try again later, or install MacTeX from tug.org/mactex.')
+  const bad = () => stop('The download isn’t signed by TeX Live, so nothing was installed. Try again later, or ' + ELSEWHERE + '.')
   const body = /-----BEGIN PGP SIGNATURE-----[^\n]*\n(?:[^\n]+\n)*\n([\s\S]*?)\n=[\w+/]{4}\s*\n-----END/.exec(armoured.replace(/\r/g, ''))?.[1]
   if (!body) throw bad()
   let b = Buffer.from(body, 'base64')
@@ -79,14 +94,17 @@ export class Setup {
   private ctl?: AbortController
   private job?: Running
   constructor(private work: string) {}
-  get canInstall() { return process.platform === 'darwin' }
+  get canInstall() {
+    // TeX Live's makers say not to put it in a folder with letters outside plain English, and on Windows the folder has the person's name in it.
+    return process.platform === 'darwin' || (WIN && (TRIED_ON_WINDOWS || process.env.PHOTON_TEX_INSTALL === '1') && !/[^ -~]/.test(texDir()))
+  }
   /** Photon only adds packages to its own LaTeX. Another one, such as MacTeX, belongs to its owner. */
   get ours() { return !!findTool('pdflatex')?.startsWith(texDir()) }
   cancel() { this.ctl?.abort(); this.job?.kill() }
 
   begin(what: NonNullable<Progress['what']>, go: () => Promise<string>) {
     if (this.now.running) throw new HttpError(409, 'Something is already being installed.')
-    if (!this.canInstall) throw new HttpError(400, 'Photon can only install tools on a Mac.')
+    if (!this.canInstall && !(WIN && what === 'python')) throw new HttpError(400, WIN ? `Photon can’t install LaTeX on Windows yet. Please ${ELSEWHERE}. Photon finds it by itself afterwards.` : 'Photon can only install tools on a Mac.')
     const ctl = (this.ctl = new AbortController())
     this.now = { what, step: 'Starting', done: 0, total: 0, running: true }
     void go().then((finished) => { this.now = { ...this.now, running: false, finished } }, (e) => {
@@ -103,9 +121,11 @@ export class Setup {
     for await (const c of r.body as unknown as AsyncIterable<Uint8Array>) { if ((n += c.length) > cap) throw new Error('Too big: ' + url); parts.push(c) }
     return Buffer.concat(parts)
   }
-  private async exec(cmd: string, args: string[], cwd: string, onData?: (s: string) => void) {
+  /** `perl` is the folder of TeX Live's own Perl, on Windows, where its scripts must use that one and no other. */
+  private async exec(cmd: string, args: string[], cwd: string, onData?: (s: string) => void, perl?: string) {
     this.ctl!.signal.throwIfAborted()
-    const env = { ...toolEnv(), LC_ALL: 'C' }; for (const k of Object.keys(env)) if (/^(TEX|TL_|PERL5|PYTHON|PIP_)/.test(k)) delete (env as NodeJS.ProcessEnv)[k]
+    let env: NodeJS.ProcessEnv = { ...toolEnv(), LC_ALL: 'C' }; for (const k of Object.keys(env)) if (/^(TEX|TL_|PERL5|PYTHON|PIP_)/.test(k)) delete env[k]
+    if (perl) env = { ...withPath(env, [path.join(perl, 'bin'), path.join(texDir(), 'bin', ARCH), ...env.PATH!.split(path.delimiter).filter((d) => d.startsWith(texDir()) || !/[\\/](texlive|miktex|tinytex|perl)[\\/]/i.test(d))], path.delimiter), PERL5LIB: path.join(perl, 'lib') }
     this.job = run(cmd, args, { cwd, env, timeout: 1200_000, onData }); const r = await this.job.done; this.job = undefined
     this.ctl!.signal.throwIfAborted()
     return r
@@ -122,7 +142,7 @@ export class Setup {
         checkSignature(sum, asc.toString())
         const file = path.join(this.work, 'list.xz'); await fsp.mkdir(this.work, { recursive: true }); await fsp.writeFile(file, xz)
         // macOS has no tool for a bare .xz file, but TeX Live's signed installer brings one.
-        const own = `tlpkg/installer/xz/xz.${ARCH}`, tool = [path.join(texDir(), own)].find((f) => fs.existsSync(f)) ?? path.join(await this.installer(from), own)
+        const own = KIT.xz, tool = [path.join(texDir(), own)].find((f) => fs.existsSync(f)) ?? path.join(await this.installer(from), own)
         await fsp.rm(path.join(this.work, 'list'), { force: true }); const r = await this.exec(tool, ['-dk', file], this.work); if (r.code !== 0) throw new Error('unpacking the list: ' + r.out)
         const text = await fsp.readFile(path.join(this.work, 'list'))
         if (sha512(text) !== sum.toString().split(/\s/)[0]) throw stop('The package list doesn’t match its signature, so nothing was installed.')
@@ -133,12 +153,13 @@ export class Setup {
   }
   /** TeX Live's installer, checked and unpacked. */
   private async installer(from: string) {
-    const [tgz, sum, asc] = await Promise.all(['', '.sha512', '.sha512.asc'].map((x) => this.get(`${from}/install-tl-unx.tar.gz${x}`, 30e6)))
+    const [tgz, sum, asc] = await Promise.all(['', '.sha512', '.sha512.asc'].map((x) => this.get(`${from}/${KIT.file}${x}`, 60e6)))
     checkSignature(sum, asc.toString())
     if (sha512(tgz) !== sum.toString().split(/\s/)[0]) throw stop('The TeX Live installer doesn’t match its signature, so nothing was installed.')
     const box = path.join(this.work, 'installer'); await fsp.rm(box, { recursive: true, force: true }); await fsp.mkdir(box, { recursive: true })
-    await fsp.writeFile(path.join(box, 'i.tar.gz'), tgz)
-    if ((await this.exec('/usr/bin/tar', ['-xzf', 'i.tar.gz', '--strip-components', '1'], box)).code !== 0) throw stop('The TeX Live installer couldn’t be unpacked.')
+    await fsp.writeFile(path.join(box, KIT.file), tgz)
+    // Windows has had a tar of its own since 2018, and it reads .zip files too. The signed list's .xz files are left to TeX Live's tools.
+    if ((await this.exec(WIN ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar', ['-xf', KIT.file, '--strip-components', '1'], box)).code !== 0) throw stop('The TeX Live installer couldn’t be unpacked.')
     return box
   }
   /** Downloads packages into a folder laid out like a TeX Live server. Every file must match the signed list. */
@@ -156,7 +177,7 @@ export class Setup {
         try {
           const b = await this.get(`${from}/archive/${p.name}.tar.xz`, p.size + 1)
           if (sha512(b) !== p.sum) throw stop(`“${p.name}” doesn’t match TeX Live’s signed list, so nothing was installed. Try again in an hour: the server may be updating.`)
-          await fsp.writeFile(file + '.part', b); await fsp.rename(file + '.part', file); break
+          await fsp.writeFile(file + '.part', b); await replace(file + '.part', file); break
         } catch (e) { this.ctl!.signal.throwIfAborted(); if (i >= 2) throw e instanceof HttpError ? e : stop('The download stopped partway. Try again and it carries on from there.'); await new Promise((r) => setTimeout(r, 800 * (i + 1))) }
       }
       this.now = { ...this.now, done: this.now.done + p.size }
@@ -168,18 +189,17 @@ export class Setup {
   installTex() {
     this.begin('tex', async () => {
       const to = texDir(), free = await fsp.mkdir(path.dirname(to), { recursive: true }).then(() => fsp.statfs(path.dirname(to))).then((s) => s.bavail * s.bsize)
-      if (free < 2.5e9) throw new HttpError(507, `LaTeX needs about 2.5 GB free while it installs, and this Mac has ${(free / 1e9).toFixed(1)} GB.`)
-      const { from, text, list } = await this.list(), pkgs = closure(list, BASE)
+      if (free < 2.5e9) throw new HttpError(507, `LaTeX needs about 2.5 GB free while it installs, and this ${COMPUTER} has ${(free / 1e9).toFixed(1)} GB.`)
+      const { from, text, list } = await this.list(), pkgs = closure(list, [...BASE, ...KIT.extra])
       const repo = await this.fetchAll(from, text, pkgs)
       this.step('Installing', pkgs.length)
       const box = await this.installer(from)
-      await fsp.rm(to, { recursive: true, force: true }) // Photon's own copy, being replaced or left unfinished
+      await fsp.rm(to, { recursive: true, force: true, maxRetries: WIN ? 8 : 0 }) // Photon's own copy, being replaced or left unfinished
       const cols = BASE.filter((b) => b.startsWith('collection-')), extra = BASE.filter((b) => !b.startsWith('collection-'))
-      await fsp.writeFile(path.join(box, 'photon.profile'), ['selected_scheme scheme-custom', `TEXDIR ${to}`, `TEXMFLOCAL ${to}/texmf-local`, `TEXMFSYSCONFIG ${to}/texmf-config`, `TEXMFSYSVAR ${to}/texmf-var`, `TEXMFHOME ${to}/texmf-local`, `TEXMFCONFIG ${to}/texmf-config`, `TEXMFVAR ${to}/texmf-var`,
-        `binary_${ARCH} 1`, ...cols.map((c) => `${c} 1`), 'instopt_adjustpath 0', 'instopt_adjustrepo 1', 'instopt_portable 1', 'instopt_letter 0', 'instopt_write18_restricted 1', 'tlpdbopt_install_docfiles 0', 'tlpdbopt_install_srcfiles 0', 'tlpdbopt_autobackup 0', 'tlpdbopt_desktop_integration 0', 'tlpdbopt_file_assocs 0', 'tlpdbopt_post_code 1', ''].join('\n'))
+      await fsp.writeFile(path.join(box, 'photon.profile'), profile(to, cols))
       let log = ''
-      const r = await this.exec('/usr/bin/perl', ['./install-tl', '-profile', 'photon.profile', '-repository', repo, '-no-gui', '-no-interaction', '-no-continue', '-no-verify-downloads'], box, (s) => { log = (log + s).slice(-4000); const m = [...s.matchAll(/Installing \[(\d+)\/(\d+)/g)].at(-1); if (m) this.now = { ...this.now, done: +m[1], total: +m[2] }; else if (/running mktexlsr|fmtutil/.test(s)) this.now = { ...this.now, step: 'Finishing up', total: 0 } })
-      if (r.code !== 0) { console.error(log); throw new HttpError(500, 'The TeX Live installer stopped with an error. Try again, or install MacTeX from tug.org/mactex.') }
+      const r = await this.exec(WIN ? path.join(box, KIT.perl) : KIT.perl, ['./install-tl', '-profile', 'photon.profile', '-repository', repo, '-no-gui', '-no-interaction', '-no-continue', '-no-verify-downloads'], box, (s) => { log = (log + s).slice(-4000); const m = [...s.matchAll(/Installing \[(\d+)\/(\d+)/g)].at(-1); if (m) this.now = { ...this.now, done: +m[1], total: +m[2] }; else if (/running mktexlsr|fmtutil/.test(s)) this.now = { ...this.now, step: 'Finishing up', total: 0 } }, WIN ? path.join(box, 'tlpkg/tlperl') : undefined)
+      if (r.code !== 0) { console.error(log); throw new HttpError(500, `The TeX Live installer stopped with an error. Try again, or ${ELSEWHERE}.`) }
       this.step('Adding the last pieces'); await this.tlmgr(repo, extra)
       await fsp.writeFile(path.join(to, 'photon.json'), JSON.stringify({ release: release(list), at: new Date().toISOString() }))
       if (!findTool('pdflatex')) throw new HttpError(500, 'LaTeX was installed, but Photon can’t find it. Try again.')
@@ -188,13 +208,15 @@ export class Setup {
     })
   }
   private async tlmgr(repo: string, names: string[]) {
-    const bin = path.join(texDir(), 'bin', ARCH), r = await this.exec(path.join(bin, 'tlmgr'), ['--repository', repo, '--verify-repo=none', 'install', ...names], bin)
+    const bin = path.join(texDir(), 'bin', ARCH), args = ['--repository', repo, '--verify-repo=none', 'install', ...names], perl = path.join(texDir(), 'tlpkg/tlperl')
+    // On Windows tlmgr is a .bat file around this script, and .bat files read their arguments as commands.
+    const r = WIN ? await this.exec(path.join(perl, 'bin/perl.exe'), [path.join(texDir(), 'texmf-dist/scripts/texlive/tlmgr.pl'), ...args], bin, undefined, perl) : await this.exec(path.join(bin, 'tlmgr'), args, bin)
     if (r.code !== 0) { console.error(r.out.slice(-3000)); throw new HttpError(500, `TeX Live couldn’t add ${names.join(', ')}.`) }
   }
   /** Adds the package that holds a file such as chessboard.sty, or a named engine. */
   addPackage(file: string) {
     if (!/^[\w.+-]{1,80}$/.test(file)) throw new HttpError(400, 'That isn’t a LaTeX file name.')
-    if (!this.ours) throw new HttpError(400, 'Photon can only add packages to the LaTeX it installed itself. With MacTeX or BasicTeX, use TeX Live Utility.')
+    if (!this.ours) throw new HttpError(400, 'Photon can only add packages to the LaTeX it installed itself. ' + (!WIN ? 'With MacTeX or BasicTeX, use TeX Live Utility.' : /[\\/]miktex[\\/]/i.test(findTool('pdflatex') ?? '') ? 'MiKTeX can fetch missing ones by itself: open MiKTeX Console, then Settings, and choose “Always” under package installation.' : 'With your own TeX Live, open TLShell from the Start menu.'))
     this.begin('package', async () => {
       const { from, text, list } = await this.list(), name = file === 'xelatex' ? 'collection-xetex' : owner(list, file)
       if (!name) throw new HttpError(404, `TeX Live has no file called ${file}. Check the spelling, or add the file to your project.`)
@@ -221,16 +243,17 @@ export class Setup {
     const sys = findTool('python3'); if (!sys) throw new HttpError(424, 'Python isn’t installed yet.', { need: 'python' })
     this.begin('python', async () => {
       this.step(`Adding ${name}`)
-      const py = path.join(pythonDir(), 'bin/python')
-      if (!fs.existsSync(py)) { await fsp.mkdir(path.dirname(pythonDir()), { recursive: true }); const r = await this.exec(sys, ['-m', 'venv', '--system-site-packages', pythonDir()], '/'); if (r.code !== 0) throw new HttpError(500, 'Couldn’t set up Python for Photon.') }
+      const py = venvPython(pythonDir())
+      if (!fs.existsSync(py)) { await fsp.mkdir(path.dirname(pythonDir()), { recursive: true }); const r = await this.exec(sys, ['-m', 'venv', '--system-site-packages', pythonDir()], path.dirname(pythonDir())); if (r.code !== 0) throw new HttpError(500, 'Couldn’t set up Python for Photon.') }
       const r = await this.exec(py, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary', ':all:', '--index-url', 'https://pypi.org/simple', name], pythonDir())
       if (r.code !== 0) { console.error(r.out.slice(-2000)); throw new HttpError(502, `Couldn’t add ${name}. Check your internet connection and try again.`) }
       done(py)
       return `Added ${name}. Run the script again.`
     })
   }
-  /** Apple's own installer for Git and Python. macOS shows its own window and asks there. */
+  /** Apple's own installer for Git and Python. macOS shows its own window and asks there. Windows has nothing like it, so people get them from their makers. */
   async apple() {
+    if (WIN) throw new HttpError(400, 'Get Git from git-scm.com/downloads/win and Python from python.org/downloads, and keep the installer’s own choices. Photon finds them by itself afterwards.')
     if (!this.canInstall) throw new HttpError(400, 'Photon can only install tools on a Mac.')
     await run('/usr/bin/xcode-select', ['--install'], { cwd: '/', timeout: 15_000 }).done
   }

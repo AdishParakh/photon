@@ -1,0 +1,89 @@
+# Builds Photon for Windows on a Windows computer, tries it, and keeps the .zip for 14 days under “Artifacts”. It publishes nothing.
+name: Windows
+on:
+  workflow_dispatch:
+    inputs:
+      latex:
+        description: Also let Photon install its own LaTeX and build a page (about 20 minutes)
+        type: boolean
+        default: false
+  push:
+    paths: ['desktop/**', 'server/**', 'shared/**', 'web/**', 'scripts/**', 'test/**', 'package.json', 'package-lock.json', 'tsconfig.json', '.github/workflows/windows.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # A change to how lines end would make every file look edited, so keep them as they are.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      # The tests that don't need LaTeX, which this computer hasn't got.
+      - name: Tests
+        shell: bash
+        env:
+          # The usual folder for temporary files is written RUNNER~1 here, and Node stops dead when it's asked to watch a folder by such a short name.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          # Every file runs, so that one failure doesn't hide another.
+          bad=""
+          for t in windows themes setup tools draw maths hosted sync; do
+            node --experimental-transform-types --disable-warning=ExperimentalWarning --test "test/$t.test.ts" || bad="$bad $t"
+          done
+          if [ -n "$bad" ]; then echo "Failed:$bad"; exit 1; fi
+      - name: Package
+        id: package
+        if: ${{ !cancelled() }}
+        run: npm run package
+      - name: Open the packaged app once
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/check-app.mjs "dist/app/Photon for Windows/Photon.exe"
+        env:
+          PHOTON_SHOT: ${{ runner.temp }}/failed.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Photon-for-Windows
+          path: dist/app/Photon-for-Windows.zip
+          if-no-files-found: error
+          retention-days: 14
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: what-it-looked-like
+          path: ${{ runner.temp }}/failed.png
+          if-no-files-found: ignore
+
+  # TRIED_ON_WINDOWS in server/setup.ts rests on this passing.
+  latex:
+    if: github.event_name == 'workflow_dispatch' && inputs.latex
+    needs: app
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run package
+      - run: node scripts/check-app.mjs "dist/app/Photon for Windows/Photon.exe" latex

@@ -282,7 +282,7 @@ export const familyOf = (id: string) => FAMILIES.find((f) => f.ids.includes(id))
 export const findTemplate = (id?: string) => TEMPLATES.find((t) => t.id === id)
 export const docFor = (t: Template, root: string) => t.docs.find((d) => root.replace(/^.*\//, '') === `${d.file}.tex`) ?? t.docs[0]
 
-const tex = (s: string) => s.replace(/([&%$#_])/g, '\\$1').replace(/’/g, "'").replace(/“/g, '``').replace(/”/g, "''")
+const tex = (s: string) => s.replace(/([&%$#_])/g, '\\$1').replace(/\^/g, '\\textasciicircum{}').replace(/~/g, '\\textasciitilde{}').replace(/’/g, "'").replace(/“/g, '``').replace(/”/g, "''")
 
 const label = (t: Template) => (t.kind === 'ee' ? 'Extended essay' : t.kind === 'ia' ? 'Internal assessment' : '')
 const BIB: Record<Template['cite'], string> = { numeric: 'style=numeric-comp, sorting=none', apa: 'style=apa', mla: 'style=mla', notes: 'style=verbose-ibid' }

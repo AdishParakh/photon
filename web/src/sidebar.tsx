@@ -5,34 +5,64 @@ import { go } from './docs'
 import { Icon } from './icons'
 import { Learn } from './lessons'
 import { upload } from './dialogs'
-import { active, attempt, base, canEdit, cursor, dialog, IMAGE, index, P, project, root, side, type TreeFile } from './state'
+import { active, attempt, base, canEdit, cursor, dialog, IMAGE, index, P, project, root, side, toast, type TreeFile } from './state'
+import { mac } from './os'
 
 const image = (p: string) => { dialog.value = { name: 'preview', path: p } }
 export const openFile = (p: string) => { const f = project.value?.tree.find((t) => t.path === p); if (f?.text) go(p); else if (IMAGE.test(p)) image(p); else window.open(P('/raw') + q({ path: p, download: 1 })) }
 interface Node { name: string; path: string; file?: TreeFile; kids: Node[] }
-function treeOf(files: TreeFile[]): Node[] {
+function treeOf(files: TreeFile[], folders: string[] = []): Node[] {
   const top: Node = { name: '', path: '', kids: [] }, dirs = new Map<string, Node>([['', top]])
   const dir = (p: string): Node => { let n = dirs.get(p); if (!n) { const i = p.lastIndexOf('/'); n = { name: p.slice(i + 1), path: p, kids: [] }; dirs.set(p, n); dir(i < 0 ? '' : p.slice(0, i)).kids.push(n) } return n }
   for (const f of files) { const i = f.path.lastIndexOf('/'); dir(i < 0 ? '' : f.path.slice(0, i)).kids.push({ name: f.path.slice(i + 1), path: f.path, file: f, kids: [] }) }
+  folders.forEach(dir) // the empty ones too
   const sort = (n: Node) => { n.kids.sort((a, b) => +!!a.file - +!!b.file || a.name.localeCompare(b.name, undefined, { numeric: true })); n.kids.forEach(sort) }
   sort(top)
   return top.kids
 }
 const refresh = async () => { project.value = { ...project.value!, ...(await api('GET', P('/tree'))) } }
+const rename = async (from: string, to: string) => {
+  const { changed } = await api<{ changed?: string[] }>('POST', P('/rename'), { from, to, refs: true })
+  await refresh()
+  if (changed?.length) toast(`Changed the name in ${changed.length === 1 ? changed[0] : `${changed.length} files`} too, so your document still finds it.`)
+}
+/** Everything in a folder that was dropped, apart from hidden files. */
+async function within(d: FileSystemDirectoryEntry, at: string, out: { f: File; at: string }[] = []): Promise<{ f: File; at: string }[]> {
+  const r = d.createReader(), here = `${at}${d.name.normalize('NFC')}/`
+  for (let l: FileSystemEntry[]; (l = await new Promise<FileSystemEntry[]>((y, n) => r.readEntries(y, n))).length;) for (const e of l) {
+    if (e.name.startsWith('.') || out.length > 500) continue
+    if (e.isDirectory) await within(e as FileSystemDirectoryEntry, here, out); else out.push({ f: await new Promise<File>((y, n) => (e as FileSystemFileEntry).file(y, n)), at: here })
+  }
+  return out
+}
+async function bring(files: File[], dirs: FileSystemDirectoryEntry[], at: string) {
+  const id = project.value!.id, here = () => project.value?.id === id // they may open something else before it's finished
+  if (files.length) await upload(files, at)
+  for (const d of dirs) {
+    const all = await within(d, at)
+    if (!here()) return
+    if (all.length > 500) { toast(`“${d.name}” has more than 500 files in it, so it wasn’t added. Add the files you need instead.`, 'error'); continue }
+    if (!all.length) toast(`There’s nothing in “${d.name}” to add.`)
+    for (const [dir, l] of Object.entries(Object.groupBy(all, (x) => x.at))) if (here()) await upload(l!.map((x) => x.f), dir)
+  }
+}
 const ask = (o: object) => { dialog.value = { name: 'ask', ...o } }
 
 function Files() {
-  const p = project.value!, nodes = useMemo(() => treeOf(p.tree), [p.tree]), few = p.tree.length < 60
+  const p = project.value!, nodes = useMemo(() => treeOf(p.tree, p.dirs), [p.tree, p.dirs]), few = p.tree.length < 60
   const [open, setOpen] = useState<Record<string, boolean>>({}), [menu, setMenu] = useState<{ x: number; y: number; n: Node } | undefined>(), pick = useRef<HTMLInputElement>(null), [over, setOver] = useState<string>()
   useEffect(() => { const a = active.value; if (a?.includes('/')) setOpen((o) => { const n = { ...o }; a.split('/').slice(0, -1).reduce((x, y) => { const k = x ? `${x}/${y}` : y; n[k] = true; return k }, ''); return n }) }, [active.value])
-  useEffect(() => { if (!menu) return; const f = () => setMenu(undefined); addEventListener('pointerdown', f); addEventListener('blur', f); return () => { removeEventListener('pointerdown', f); removeEventListener('blur', f) } }, [menu])
+  useEffect(() => { if (!menu) return; const f = (e: Event) => { if (!(e instanceof KeyboardEvent) || e.key === 'Escape') setMenu(undefined) }, on = ['pointerdown', 'blur', 'keydown']; for (const n of on) addEventListener(n, f); return () => { for (const n of on) removeEventListener(n, f) } }, [menu])
   const dirOf = (n?: Node) => (!n ? '' : n.file ? n.path.slice(0, n.path.lastIndexOf('/') + 1) : n.path + '/')
-  const create = (dir: boolean, at = '') => ask({ title: dir ? 'New folder' : 'New file', label: 'Name', action: 'Create', value: at + (dir ? '' : 'untitled.tex'), ok: async (v: string) => { await api('POST', P('/create'), { path: v, dir }); await refresh(); if (!dir) openFile(v) } })
+  const create = (dir: boolean, at = '') => ask({ title: dir ? 'New folder' : 'New file', label: 'Name', action: 'Create', value: at + (dir ? '' : 'untitled.tex'), ok: async (v: string) => { v = v.trim(); if (!dir && /(^|\/)(\.tex)?$/.test(v)) throw new Error('Type a name for the file, then press Create.'); if (!dir && !/\.[a-z][a-z0-9]*$|(^|\/)(latexmkrc|makefile)$/i.test(v)) v += '.tex'; await api('POST', P('/create'), { path: v, dir }); await refresh(); if (!dir) openFile(v) } })
   const drop = (e: DragEvent, at: string) => {
     e.preventDefault(); e.stopPropagation(); setOver(undefined)
     const from = e.dataTransfer?.getData('photon/path')
-    if (from) { const to = at + base(from); if (to !== from) void attempt(api('POST', P('/rename'), { from, to }).then(refresh)) }
-    else if (e.dataTransfer?.files.length) void upload(e.dataTransfer.files, at)
+    if (from) { const to = at + base(from); if (to !== from) void attempt(rename(from, to)) }
+    else if (e.dataTransfer?.files.length) { // a folder arrives looking like a file that can't be read
+      const all = [...e.dataTransfer.items].filter((x) => x.kind === 'file').map((x) => ({ f: x.getAsFile(), dir: x.webkitGetAsEntry?.() }))
+      void attempt(bring(all.flatMap((x) => (x.f && !x.dir?.isDirectory ? [x.f] : [])), all.flatMap((x) => (x.dir?.isDirectory ? [x.dir as FileSystemDirectoryEntry] : [])), at))
+    }
   }
   // A plain function, not a component, so rows keep their buttons when the list updates.
   const row = (n: Node, d: number): any => {
@@ -53,10 +83,10 @@ function Files() {
     {menu && <div class="menu" style={{ left: Math.min(menu.x, innerWidth - 200), top: Math.min(menu.y, innerHeight - 230) }} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(undefined)}>
       {menu.n.file && <button onClick={() => window.open(P('/raw') + q({ path: menu.n.path, download: 1 }))}>Download</button>}
       {menu.n.file && /\.tex$/.test(menu.n.path) && <button onClick={() => { root.value = menu.n.path }}>Build this as the main document</button>}
-      {p.dir && window.photon && <button onClick={() => window.photon!.reveal(`${p.dir}/${menu.n.path}`)}>Show in Finder</button>}
+      {p.dir && window.photon && <button onClick={() => window.photon!.reveal(`${p.dir}/${menu.n.path}`)}>{mac ? 'Show in Finder' : 'Show in File Explorer'}</button>}
       {canEdit.value && <><button onClick={() => create(false, dirOf(menu.n))}>New file here</button><button onClick={() => create(true, dirOf(menu.n))}>New folder here</button>
-        <button onClick={() => { const n = menu.n; ask({ title: 'Rename or move', label: 'New name', action: 'Rename', value: n.path, ok: async (v: string) => { await api('POST', P('/rename'), { from: n.path, to: v }); await refresh() } }) }}>Rename or move</button>
-        <button class="danger" onClick={() => { const n = menu.n; dialog.value = { name: 'confirm', title: `Delete “${n.name}”?`, text: window.photon ? 'It goes to the Bin, so you can get it back.' : 'A copy is kept with Photon’s data, so it can be recovered.', action: 'Delete', danger: true, ok: async () => { await api('POST', P('/delete'), { path: n.path }); await refresh() } } }}>Delete</button></>}
+        <button onClick={() => { const n = menu.n; ask({ title: 'Rename or move', label: 'New name', action: 'Rename', value: n.path, ok: async (v: string) => { await rename(n.path, v) } }) }}>Rename or move</button>
+        <button class="danger" onClick={() => { const n = menu.n; dialog.value = { name: 'confirm', title: `Delete “${n.name}”?`, text: window.photon ? `It goes to the ${mac ? 'Bin' : 'Recycle Bin'}, so you can get it back.` : 'A copy is kept with Photon’s data, so it can be recovered.', action: 'Delete', danger: true, ok: async () => { await api('POST', P('/delete'), { path: n.path }); await refresh() } } }}>Delete</button></>}
     </div>}
   </div>
 }
@@ -68,7 +98,8 @@ function Outline() {
 }
 function Search() {
   const [f, setF] = useState(''), [res, setRes] = useState<{ path: string; line: number; col: number; text: string }[]>()
-  useEffect(() => { if (f.length < 2) { setRes(undefined); return } const t = setTimeout(() => void attempt(api('GET', P('/search') + q({ q: f })).then(setRes)), 220); return () => clearTimeout(t) }, [f])
+  useEffect(() => { if (f.length < 2) { setRes(undefined); return } let on = true; const t = setTimeout(() => void attempt(api('GET', P('/search') + q({ q: f })).then((r) => { if (on) setRes(r) })), 220); return () => { on = false; clearTimeout(t) } }, [f]) // an earlier search can take longer than a later one
+  useEffect(() => document.getElementById('psearch')?.focus(), [])
   const by = Object.entries(Object.groupBy(res ?? [], (r) => r.path))
   const mark = (t: string) => { const i = t.toLowerCase().indexOf(f.toLowerCase()); return i < 0 ? t : <>{t.slice(0, i)}<mark>{t.slice(i, i + f.length)}</mark>{t.slice(i + f.length)}</> }
   return <><div class="sh"><h2>Search</h2></div><div class="pad"><input id="psearch" autofocus placeholder="Search every file" aria-label="Search every file" value={f} onInput={(e) => setF(e.currentTarget.value)} /></div>{by.map(([p, l]) => <section class="res"><h3 title={p}>{base(p)}<small>{l!.length}</small></h3>{l!.map((r) => <button onClick={() => go(r.path, r.line, r.col)}><em>{r.line}</em>{mark(r.text.trim())}</button>)}</section>)}{res && !res.length && <p class="hint pad">Nothing found for “{f}”.</p>}{res?.length === 500 && <p class="hint pad">Showing the first 500 matches.</p>}</>

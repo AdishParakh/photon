@@ -77,7 +77,7 @@ export function math(src: string, display: boolean, ctx: Ctx): string {
   let s = src.replace(/(^|[^\\])%.*$/gm, '$1').replace(/\\label\s*\{([^}]*)\}/g, (_m, k) => { const l = ctx.ix?.labels.find((x) => x.key === k); if (l?.number) tag = l.number; return '' })
     .replace(/\\(nonumber|notag)\b/g, '').replace(/\\(?:eq)?ref\{([^}]*)\}/g, (_m, k) => ctx.ix?.labels.find((x) => x.key === k)?.number ?? '?').replace(/\n\s*\n/g, '\n')
   s = si(s)
-  const macros = { ...ctx.ix?.macros }
+  const macros = { ...ctx.ix?.macros, ...Object.fromEntries(Object.entries(ctx.ix?.blocks ?? {}).filter(([, v]) => v.startsWith('\\begin{aligned}'))), '\\ensuremath': '#1' }
   const tryIt = (x: string) => katex.renderToString(x + (tag && display && !/\\begin\{(align|gather)/.test(x) ? `\\tag{${tag}}` : ''), { displayMode: display, throwOnError: true, macros, strict: false, trust: false, maxExpand: 500, maxSize: 40 })
   // Half-typed maths rarely parses, so close what's open and drop a dangling command before giving up.
   const open = (x: string) => { let d = 0; for (let i = 0; i < x.length; i++) { if (x[i] === '\\') { i++; continue } if (x[i] === '{') d++; else if (x[i] === '}' && d) d-- } return x + '}'.repeat(d) }
@@ -95,7 +95,7 @@ const WRAP: Record<string, [string, string]> = {
   textsuperscript: ['<sup>', '</sup>'], textsubscript: ['<sub>', '</sub>'], textrm: ['', ''], textsf: ['<span style="font-family:sans-serif">', '</span>'], mbox: ['<span style="white-space:nowrap">', '</span>'], text: ['', ''], uline: ['<u>', '</u>'], sout: ['<s>', '</s>'], textup: ['', ''], textnormal: ['', ''], enquote: ['“', '”'], title: ['', ''],
 }
 const DECL: Record<string, string> = { bfseries: 'font-weight:700', itshape: 'font-style:italic', ttfamily: 'font-family:monospace', scshape: 'font-variant:small-caps', small: 'font-size:.9em', footnotesize: 'font-size:.8em', scriptsize: 'font-size:.7em', tiny: 'font-size:.6em', large: 'font-size:1.2em', Large: 'font-size:1.44em', LARGE: 'font-size:1.7em', huge: 'font-size:2em', Huge: 'font-size:2.4em', centering: 'display:block;text-align:center' }
-const SYM: Record<string, string> = { ldots: '…', dots: '…', textellipsis: '…', LaTeX: 'LaTeX', TeX: 'TeX', textendash: '–', textemdash: '—', pounds: '£', textpounds: '£', texteuro: '€', euro: '€', textdegree: '°', copyright: '©', S: '§', P: '¶', textbackslash: '\\', textasciitilde: '~', quad: '\u2003', qquad: '\u2003\u2003', ss: 'ß', ae: 'æ', AE: 'Æ', o: 'ø', O: 'Ø', aa: 'å', AA: 'Å', i: 'ı', textbullet: '•', textregistered: '®', texttrademark: '™', textrightarrow: '→', slash: '/', newline: '<br>', par: '</p><p>', today: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) }
+const SYM: Record<string, string> = { ldots: '…', dots: '…', textellipsis: '…', LaTeX: 'LaTeX', TeX: 'TeX', textendash: '–', textemdash: '—', pounds: '£', textpounds: '£', texteuro: '€', euro: '€', textdegree: '°', copyright: '©', S: '§', P: '¶', textbackslash: '\\', textasciitilde: '~', textasciicircum: '^', textbar: '|', textless: '&lt;', textgreater: '&gt;', textunderscore: '_', textmu: 'µ', quad: '\u2003', qquad: '\u2003\u2003', ss: 'ß', ae: 'æ', AE: 'Æ', o: 'ø', O: 'Ø', aa: 'å', AA: 'Å', i: 'ı', textbullet: '•', textregistered: '®', texttrademark: '™', textrightarrow: '→', slash: '/', newline: '<br>', par: '</p><p>', today: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) }
 const ACC: Record<string, string> = { "'": '\u0301', '`': '\u0300', '^': '\u0302', '"': '\u0308', '~': '\u0303', '=': '\u0304', '.': '\u0307', c: '\u0327', v: '\u030c', u: '\u0306', H: '\u030b', r: '\u030a', k: '\u0328' }
 /** Commands that print nothing, and how many arguments go with them. */
 const SKIP: Record<string, number> = { phantomsection: 0, setlength: 2, renewcommand: 2, setcounter: 2, addtocounter: 2, addcontentsline: 3, definecolor: 3 }
@@ -151,6 +151,7 @@ function tabular(spec: string, body: string, ctx: Ctx): string {
 }
 
 export function inline(s: string, ctx: Ctx): string {
+  const outer = ctx
   ctx = { ...ctx, depth: (ctx.depth ?? 0) + 1 }
   if (ctx.depth! > 25) return esc(s)
   let out = '', i = 0, tail = ''
@@ -232,10 +233,12 @@ export function inline(s: string, ctx: Ctx): string {
     if (name === 'item') { out += '<br>• '; continue }
     if (name === 'hint') { out += `<span style="color:#737373;font-size:.92em">${inline(arg() ?? '', ctx)}</span>`; continue }
     if (Object.hasOwn(SKIP, name)) { for (let j = 0; j < SKIP[name]; j++) { opt(); arg() } continue }
-    const mac = ctx.ix?.macros['\\' + name]
-    if (mac !== undefined) { let t = mac; const k = Math.max(0, ...[...mac.matchAll(/#(\d)/g)].map((x) => +x[1])); for (let j = 1; j <= k; j++) { const a = arg() ?? ''; t = t.replaceAll(`#${j}`, () => a) } out += inline(t, ctx).replace(/<code class="raw">/g, '<code class="raw">'); continue }
+    if (name === 'ensuremath') { out += math(arg() ?? '', false, ctx); continue }
+    const mac = ctx.ix?.macros['\\' + name] ?? ctx.ix?.blocks?.['\\' + name]
+    if (mac !== undefined) { let t = mac; const k = Math.max(0, ...[...mac.matchAll(/(?<!\\)#(\d)/g)].map((x) => +x[1])); for (let j = 1; j <= k; j++) { const a = arg() ?? ''; t = t.replace(new RegExp(`(?<!\\\\)#${j}`, 'g'), () => a) } out += inline(t, ctx).replace(/<code class="raw">/g, '<code class="raw">'); continue }
     if (/^\s*[{[]/.test(s.slice(i))) { opt(); const a = arg(); if (a !== undefined) out += inline(a, ctx) }
   }
+  if (ctx.needsTex) outer.needsTex = true
   return out + tail
 }
 

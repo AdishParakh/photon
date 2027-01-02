@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { balanced, COLOURS, css, drawingTex, PX, readDrawing, type P2, type Shape } from '../../shared/draw'
 import { followLine, recognise, toCm, trace, type Label, type Pixels } from '../../shared/trace'
-import { Modal } from './dialogs'
+import { commas, readNumber, twoWays, whichWay } from '../../shared/uncertain'
+import { Modal, once } from './dialogs'
 import { docs } from './docs'
 import { Icon } from './icons'
 import { ensurePackage, insertBlock, replaceLines, safe, uniqueLabel } from './insert'
 import { renderBlock } from './render'
+import { keys } from './os'
+import { bitmap } from './picture'
 import { active, dialog, index, toast } from './state'
 
 const close = () => { dialog.value = undefined }
@@ -15,29 +18,27 @@ const r2 = (v: number) => Math.round(v * 100) / 100
 export const GraphTabs = ({ on }: { on: 'graph' | 'points' }) => <div class="seg" role="group" aria-label="Where the graph comes from">{([['graph', 'Type or paste data'], ['points', 'Read a picture of a graph']] as const).map(([k, n]) => <button class={k === on ? 'on' : ''} aria-pressed={k === on} onClick={() => { if (k !== on) dialog.value = { name: k } }}>{n}</button>)}</div>
 
 // ---------- pictures ----------
-interface Picture { url: string; px: Pixels; canvas: HTMLCanvasElement }
-async function loadPicture(from: Blob | string): Promise<Picture> {
+export interface Picture { url: string; px: Pixels; canvas: HTMLCanvasElement }
+export async function loadPicture(from: Blob | string, most = 1100): Promise<Picture> {
   if (typeof from !== 'string' && from.size > 40e6) throw new Error('That picture is very large. Use one under 40 MB.')
-  let bmp: ImageBitmap
-  try { bmp = await createImageBitmap(typeof from === 'string' ? await (await fetch(from)).blob() : from, { imageOrientation: 'from-image' }) }
-  catch { throw new Error(typeof from !== 'string' && /heic|heif/i.test(from.type + ((from as File).name ?? '')) ? 'iPhone HEIC photos can’t be opened here. Open it in Preview, choose File, Export, and pick JPEG.' : 'That picture can’t be opened. Use a PNG or JPG.') }
+  const bmp = await bitmap(typeof from === 'string' ? await (await fetch(from)).blob() : from).catch((e) => { throw e instanceof DOMException ? new Error('That picture can’t be opened. Use a PNG or JPG.') : e })
   // Big enough to keep thin lines, small enough to be quick.
-  const k = Math.min(1, 1100 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas')
+  const k = Math.min(1, most / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas')
   c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k))
   const g = c.getContext('2d', { willReadFrequently: true })!
   g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height); bmp.close()
   if (c.width < 20 || c.height < 20) throw new Error('That picture is too small to read.')
   return { canvas: c, px: g.getImageData(0, 0, c.width, c.height), url: c.toDataURL('image/jpeg', 0.85) }
 }
-function PictureDrop({ onPick, busy, children }: { onPick: (f: Blob) => void; busy: boolean; children: any }) {
+export function PictureDrop({ onPick, busy, children }: { onPick: (f: Blob) => void; busy: boolean; children: any }) {
   const pick = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const paste = (e: ClipboardEvent) => { const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); onPick(f) } }
     addEventListener('paste', paste); return () => removeEventListener('paste', paste)
   }, [onPick])
   return <div class="drop bigdrop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) onPick(f) }}>
-    <button disabled={busy} onClick={() => pick.current!.click()}><Icon n="up" /> {busy ? 'Reading the picture…' : 'Choose a picture'}</button><span>or drop one here, or press ⌘V to paste a screenshot</span>{children}
-    <input ref={pick} type="file" accept="image/*" hidden onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (f) onPick(f) }} /></div>
+    <button disabled={busy} onClick={() => pick.current!.click()}><Icon n="up" /> {busy ? 'Reading the picture…' : 'Choose a picture'}</button><span>or drop one here, or press {keys('⌘V')} to paste a screenshot</span>{children}
+    <input ref={pick} type="file" accept="image/*,.heic,.heif" hidden onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (f) onPick(f) }} /></div>
 }
 
 // ---------- drawing ----------
@@ -158,11 +159,10 @@ export function DrawForm() {
   const typed = todos.filter((t) => t.text.trim()), broken = [...shapes.filter((s) => s.kind === 'text').map((s) => (s as { text: string }).text), ...typed.map((t) => t.text), caption].find((t) => !balanced(t.replace(/%/g, '')))
   const all: Shape[] = [...shapes, ...typed.map((t): Shape => ({ kind: 'text', at: [r2(t.x + t.w / 2), r2(t.y + t.h / 2)], text: t.text.trim(), colour: t.colour, width: 'thin' }))], solid = all.filter((s) => s.kind !== 'text' || s.text.trim())
   const width = wide || Math.min(size.w, index.value?.twoColumn ? 8 : 12), k = width / size.w
-  const put = async () => {
-    await ensurePackage('tikz')
+  const put = once(() => ensurePackage('tikz'), () => {
     const t = drawingTex({ shapes: solid.map((s) => scaled(s, k)), w: r2(size.w * k), h: r2(size.h * k), caption }, safe, was?.label ?? uniqueLabel('fig', caption || 'drawing'))
-    edit ? replaceLines(edit.from, edit.to, t) : insertBlock(t); close()
-  }
+    if (edit ? replaceLines(edit.from, edit.to, t) : insertBlock(t)) close()
+  })
   const S = cur ?? look, fillable = cur ? cur.kind === 'box' || cur.kind === 'oval' || (cur.kind === 'line' && cur.closed) : tool === 'box' || tool === 'oval' || tool === 'pen'
   return <Modal wide="more" held={shapes.length > 0} title={edit ? 'Edit this drawing' : 'Make a drawing'} foot={<><span class="left hint">{broken !== undefined ? `“${broken.slice(0, 30)}” has a $ or a bracket without its partner.` : todos.length > typed.length ? `${todos.length - typed.length} ${todos.length - typed.length === 1 ? 'label is' : 'labels are'} still blank, and will be left out.` : ''}</span><button onClick={close}>Cancel</button><button class="main" disabled={!solid.length || busy || broken !== undefined} onClick={() => void put()}>{edit ? 'Update drawing' : 'Insert drawing'}</button></>}>
     <div class="studio"><div>
@@ -205,7 +205,9 @@ export function PointsForm() {
   // The box for a mark opens up once the mark is placed.
   useLayoutEffect(() => { if (fill.current) document.getElementById(`cal-${fill.current}`)?.focus(); fill.current = undefined }, [marks])
   const bring = async (f: Blob) => { setBusy(true); try { const p = await loadPicture(f); setPic(p); setMarks({}); setPts([]) } catch (e) { toast((e as Error).message, 'error') } setBusy(false) }
-  const v = Object.fromEntries(MARKS.map(([m]) => [m, vals[m].trim() ? Number(vals[m].replace(',', '.').replace('−', '-')) : NaN])) as Record<Mark, number>
+  // An axis marked 1,000 isn’t marked 1.
+  const both = Object.values(vals), plain = Object.fromEntries(MARKS.map(([m]) => [m, commas([vals[m[0] + '1' as Mark], vals[m[0] + '2' as Mark]], both)(vals[m])])) as Record<Mark, string>, unsure = Object.values(plain).find(twoWays)
+  const v = Object.fromEntries(MARKS.map(([m]) => [m, twoWays(plain[m]) ? NaN : readNumber(plain[m])])) as Record<Mark, number>
   // Works for a tilted photo too: each axis is a direction across the picture, not simply left to right.
   const solve = useMemo(() => {
     const { x1, x2, y1, y2 } = marks
@@ -240,6 +242,7 @@ export function PointsForm() {
         {pts.map((p, i) => <circle data-p={i} cx={p[0]} cy={p[1]} r={5 * z} fill="#e6730055" stroke="#e67300" stroke-width={1.6 * z} style={{ cursor: 'pointer' }} />)}</svg>
     </div><div class="props">
       <b class="lab">The axes</b><div class="calib">{MARKS.map(([m, n], i) => <label>{i < 2 ? 'Bottom' : 'Side'} mark {(i % 2) + 1}<input id={`cal-${m}`} aria-label={n} inputMode="decimal" disabled={!marks[m]} value={vals[m]} onInput={(e) => setVals({ ...vals, [m]: e.currentTarget.value })} /></label>)}</div>
+      {unsure && <p class="hint warn">{whichWay(unsure)}</p>}
       {wrong && <p class="hint warn">Those marks don’t make two axes. Each pair needs two different places and two different numbers.</p>}
       <p class="hint">Only for ordinary axes, where the numbers are evenly spaced.</p>
       <div class="row"><button class="linkish" onClick={() => { setMarks({}) }}>Mark the axes again</button></div>

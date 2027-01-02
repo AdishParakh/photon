@@ -1,7 +1,7 @@
 // Documents for applying to college, and for the first year once you're there.
 export interface More { id: string; name: string; group: string; about: string; words?: number; least?: number; characters?: number; rules: string[]; options?: [label: string, list: [id: string, name: string][]]; takes?: boolean; make: (name: string, option?: string) => Record<string, string> }
 const r = String.raw
-export const safe = (s: string) => s.replace(/([&%$#_{}])/g, '\\$1')
+export const safe = (s: string) => s.replace(/([&%$#_{}])/g, '\\$1').replace(/\^/g, '\\textasciicircum{}').replace(/~/g, '\\textasciitilde{}')
 export const HINT = r`\newcommand{\hint}[1]{{\color{gray}\itshape #1}}`
 const essay = (id: string, title: string, about: string, hint: string, first = '') => `% !Photon template = ${id}
 \\documentclass[a4paper, 12pt]{article}
