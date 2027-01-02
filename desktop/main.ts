@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { App } from '../server/app.ts'
 import { defaultDirs, places } from '../server/config.ts'
+import { placeOf } from '../server/install.ts'
 
 const env = process.env, mac = process.platform === 'darwin', windows = process.platform === 'win32'
 app.setName('Photon')
@@ -35,7 +36,7 @@ async function start() {
   moveIn()
   if (windows) try { places.documents = app.getPath('documents') } catch (e) { console.error(e) } // often inside OneDrive, or on a drive that isn't connected now
   try {
-    photon = new App({ mode: 'desktop', ...defaultDirs('desktop'), webDir: path.join(__dirname, '../web'), version: app.getVersion(), port: +(env.PORT ?? 4870), host: '127.0.0.1', trustProxy: false, trash: (p) => shell.trashItem(p) })
+    photon = new App({ mode: 'desktop', ...defaultDirs('desktop'), webDir: path.join(__dirname, '../web'), version: app.getVersion(), port: +(env.PORT ?? 4870), host: '127.0.0.1', trustProxy: false, trash: (p) => shell.trashItem(p), place: app.isPackaged ? placeOf(process.execPath, defaultDirs('desktop').dataDir) : undefined, restart: () => { restart = true; app.quit() } })
     origin = `http://127.0.0.1:${await photon.listen()}`
   } catch (e) { dialog.showErrorBox('Photon couldn’t start', (e as Error).message); app.quit(); return }
   menu()
@@ -125,10 +126,16 @@ function menu() {
 }
 
 app.on('window-all-closed', () => { if (!mac) app.quit() })
-let closing = false
+let closing = false, restart = false, off = false
+// The computer is being turned off: leave a waiting update for another time.
+app.whenReady().then(() => powerMonitor.on('shutdown', () => { off = true }), () => {})
 app.on('before-quit', (e) => {
   if (closing || !photon) return
   // Let the last keystrokes reach the disk first.
   e.preventDefault(); closing = true
-  void Promise.race([photon.close(), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit())
+  void Promise.race([photon.close(), new Promise((r) => setTimeout(r, 5000))]).finally(() => {
+    // Swapping waits until this process is gone. Without a new version waiting, a restart is an ordinary one.
+    try { if (!off && !photon!.updates.finish(restart) && restart) app.relaunch() } catch (e) { console.error(e); if (restart) app.relaunch() }
+    app.quit()
+  })
 })

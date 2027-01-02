@@ -1,12 +1,13 @@
 import type { ComponentChildren } from 'preact'
 import { signal } from '@preact/signals'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { finds, shelfOf } from '../../shared/find'
 import { findMore } from '../../shared/templates'
 import { api } from './api'
 import { Icon } from './icons'
 import { startCourse } from './lessons'
 import { pdfjs } from './pdf'
+import { mac } from './os'
 import { attempt, dialog, isLocal, me, toast } from './state'
 import { UpdateNote } from './dialogs'
 
@@ -81,6 +82,33 @@ export function Home({ need }: { need: ComponentChildren }) {
   const empty = () => open('ask', { title: 'New empty project', label: 'Name', action: 'Create', hint: 'For sending files up from the Photon app.', ok: async (name: string) => { const p = await api('POST', '/api/projects', { name, empty: true }); location.hash = `/p/${p.id}` } })
   const join = () => open('ask', { title: 'Join a friend’s project', label: 'Share link', action: 'Join', hint: local ? 'It becomes a folder on your computer that stays in step, even after working offline.' : undefined, ok: async (link: string) => { if (local) { const p = await api('POST', '/api/join-remote', { link }); location.hash = `/p/${p.id}` } else { const at = /^\s*(https?:\/\/\S+\/j\/[\w-]+)/.exec(link); if (!at) throw new Error('That doesn’t look like a Photon share link. It should contain /j/ near the end.'); location.href = at[1] } } })
   const forget = (p: Item) => open('confirm', { title: `Remove “${p.name}” from the list?`, text: 'The files stay where they are. Any share links for it stop working.', action: 'Remove', ok: () => api('POST', `/api/p/${p.id}/forget`).then(() => { void load(); loadFar() }) })
+  const [menu, setMenu] = useState<{ p: Item; x: number; y: number }>(), menuBox = useRef<HTMLDivElement>(null), opener = useRef<HTMLElement | null>(null)
+  const shut = () => { setMenu(undefined); if (menuBox.current?.contains(document.activeElement)) opener.current?.focus() }
+  const keys = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') { e.preventDefault(); return shut() }
+    const all = [...menuBox.current!.querySelectorAll('button')], at = all.indexOf(document.activeElement as HTMLButtonElement), to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? (at < 0 ? -1 : at - 1) : e.key === 'Home' ? 0 : e.key === 'End' ? -1 : undefined
+    if (to !== undefined) { e.preventDefault(); all.at(to % all.length)?.focus() }
+  }
+  useLayoutEffect(() => {
+    if (!menu) return
+    const box = menuBox.current!, off = () => setMenu(undefined), away = (e: Event) => { if (!box.contains(e.target as Node)) off() }, r = box.getBoundingClientRect()
+    box.style.left = `${Math.max(8, Math.min(menu.x, innerWidth - r.width - 8))}px`; box.style.top = `${Math.max(8, Math.min(menu.y, innerHeight - r.height - 8))}px`
+    box.querySelector('button')?.focus({ preventScroll: true })
+    addEventListener('keydown', keys); addEventListener('pointerdown', away); addEventListener('resize', off); addEventListener('scroll', away, true); addEventListener('blur', off)
+    return () => { removeEventListener('keydown', keys); removeEventListener('pointerdown', away); removeEventListener('resize', off); removeEventListener('scroll', away, true); removeEventListener('blur', off) }
+  }, [menu])
+  const showMenu = (p: Item, x: number, y: number, by: HTMLElement) => { opener.current = by; setMenu({ p, x, y }) }
+  const [copying, setCopying] = useState('')
+  const duplicate = async (p: Item) => { if (copying) return; setCopying(p.id); const r = await attempt(api('POST', `/api/p/${p.id}/duplicate`)); setCopying(''); if (r) { toast(`Made “${r.name}”.`); await load() } }
+  const copyPath = (p: Item) => void navigator.clipboard.writeText(p.dir!).then(() => toast('File path copied.'), () => toast('The path couldn’t be copied.', 'error'))
+  const bin = mac ? 'Trash' : 'Recycle Bin'
+  const remove = async (p: Item) => {
+    const a = await attempt(api('GET', `/api/p/${p.id}/about`)) as { dir: string; files: number; top: string[]; more: number } | undefined
+    if (!a) return
+    open('confirm', { title: `Delete “${p.name}”?`, danger: true, action: `Move to ${bin}`, list: a.more ? [...a.top, `and ${a.more} more`] : a.top,
+      text: `The whole folder goes to the ${bin}, where you can get it back: ${a.dir.replace(m.home ?? '~', '~')}, with ${a.files >= 20000 ? 'more than 20,000 files' : a.files === 1 ? '1 file' : `${a.files.toLocaleString()} files`}.${p.synced ? ' Copies on your other devices stay.' : p.remote ? ' Your friends keep their copies.' : ' Any share links for it stop working.'}`,
+      ok: () => api('POST', `/api/p/${p.id}/trash-document`).then(() => { toast(`“${p.name}” is in the ${bin}.`); void load(); loadFar() }) })
+  }
   const place = (p: Item) => p.dir?.replace(m.home ?? '~', '~') ?? (p.role === 'owner' ? 'Yours' : 'Shared with you')
   const shelf = (p: Item) => (p.dir ? shelfOf(p.dir, m.home) : []), shown = (list ?? []).filter((p) => finds(`${p.name} ${p.dir ? shelf(p).join(' ') : place(p)}`, find.trim()))
   // Two documents called “ia” can only be told apart by the folder they're in.
@@ -109,10 +137,19 @@ export function Home({ need }: { need: ComponentChildren }) {
       {!m.tex && <p class="note">{need}</p>}
       {!local && <p class="hint"><button class="txt" onClick={empty}>New empty project</button> for sending files up from the app.{m.who?.admin && <> <button class="txt" onClick={() => void attempt(api('POST', '/api/codes').then((r) => setCode(r.code)))}>Create a sign-up code</button> for a friend.</>}{code && <> Code: <code>{code}</code> (works once)</>}</p>}
       {!!list?.length && <div class="shelfbar"><h2>Your documents</h2><i class="gap" /><input type="search" placeholder="Find a document" aria-label="Find a document" value={find} onInput={(e) => setFind(e.currentTarget.value)} /><select aria-label="Order" value={sort.value} onChange={(e) => { sort.value = e.currentTarget.value; localStorage.setItem('photon-sort', sort.value) }}><option value="recent">Last opened</option><option value="name">Name</option></select></div>}
-      <div class="shelf">{shown.map((p) => <article key={p.id}>
+      <div class="shelf">{shown.map((p) => <article key={p.id} class={menu?.p.id === p.id ? 'on' : copying === p.id ? 'busy' : ''} onContextMenu={(e) => { if (!local && p.role !== 'owner') return; e.preventDefault(); const b = e.currentTarget.querySelector<HTMLElement>('.doc')!, r = b.getBoundingClientRect(); if (e.clientX || e.clientY) showMenu(p, e.clientX, e.clientY, b); else showMenu(p, r.left + 20, r.top + 20, b) }}>
         <button class="doc" disabled={p.missing} title={place(p)} onClick={() => { location.hash = `/p/${p.id}` }}><Cover p={p} /><b>{p.name}</b><small>{twin(p)}{p.missing ? 'Folder not found' : when(p.openedAt)}{p.synced ? ', on all devices' : p.remote ? ', shared folder' : p.overleaf ? ', Overleaf' : p.role !== 'owner' && !p.dir ? ', shared with you' : ''}</small></button>
-        {(local || p.role === 'owner') && <button class="icon" title="Remove from this list. The files stay where they are." aria-label={`Remove ${p.name} from the list`} onClick={() => forget(p)}><Icon n="x" s={14} /></button>}
+        {(local || p.role === 'owner') && <button class="icon" title="Show its file, duplicate it or delete it" aria-label={`More for ${p.name}`} aria-haspopup="menu" aria-expanded={menu?.p.id === p.id} onPointerDown={(e) => { if (menu?.p.id === p.id) e.stopPropagation() }} onClick={(e) => { if (menu?.p.id === p.id) return shut(); const r = e.currentTarget.getBoundingClientRect(); showMenu(p, r.right - 200, r.bottom + 4, e.currentTarget) }}><Icon n="dots" s={15} /></button>}
       </article>)}</div>
+      {menu && <div class="menu docmenu" role="menu" aria-label={menu.p.name} ref={menuBox} style={{ left: menu.x, top: menu.y }} onClick={shut} onContextMenu={(e) => e.preventDefault()}>
+        {!menu.p.missing && <button role="menuitem" onClick={() => { location.hash = `/p/${menu.p.id}` }}>Open</button>}
+        {menu.p.dir && !menu.p.missing && window.photon && <button role="menuitem" onClick={() => window.photon!.reveal(menu.p.dir!)}>{mac ? 'Show in Finder' : 'Show in File Explorer'}</button>}
+        {menu.p.dir && <button role="menuitem" onClick={() => copyPath(menu.p)}>Copy file path</button>}
+        {menu.p.dir && !menu.p.missing && <button role="menuitem" onClick={() => void duplicate(menu.p)}>Duplicate</button>}
+        <hr /><button role="menuitem" title="The files stay where they are" onClick={() => forget(menu.p)}>Remove from this list</button>
+        {m.canDelete && menu.p.dir && !menu.p.missing && <button role="menuitem" class="danger" onClick={() => void remove(menu.p)}>Delete…</button>}
+        {menu.p.dir && <small>{place(menu.p)}</small>}
+      </div>}
       {!!far.length && <><div class="shelfbar"><h2>On your other devices</h2></div><div class="shelf">{far.map((p) => <article key={p.id}><button class="doc" onClick={() => void attempt(api('POST', '/api/account/open', { id: p.id }).then((x) => { location.hash = `/p/${x.id}` }))}><span class="cover"><i><Icon n="down" s={30} /></i></span><b>{p.name}</b><small>{when(p.openedAt)}{p.role === 'owner' ? '' : ', shared with you'}</small></button></article>)}</div></>}
       {list && !list.length && !far.length && <div class="none"><Icon n="files" s={40} /><h2>Your documents will show up here</h2><p>Pick something to create on the left, or open a folder you already have.</p></div>}
       {!!list?.length && !shown.length && <p class="hint">No document matches that.</p>}

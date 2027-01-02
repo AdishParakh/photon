@@ -8,7 +8,7 @@ import path from 'node:path'
 const [given, what] = process.argv.slice(2), at = path.resolve(given ?? '.'), exe = at.endsWith('.app') ? path.join(at, 'Contents/MacOS/Photon') : at
 // “native” writes short Windows names such as RUNNER~1 out in full. Watching a folder by its short name stops the whole app.
 const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'photon-check-'))), latex = what === 'latex', done = (x) => console.log('ok  ' + x)
-const env = { ...process.env, PHOTON_DATA: path.join(dir, 'data'), PHOTON_CACHE: path.join(dir, 'cache'), PHOTON_PROJECTS: path.join(dir, 'My documents'), PORT: '5197', ...(latex ? { PHOTON_TOOLS: path.join(dir, 'tools'), PHOTON_OWN_TEX: '1', PHOTON_TEX_INSTALL: '1' } : {}) }
+const env = { ...process.env, PHOTON_UPDATES: 'http://127.0.0.1:9/', PHOTON_DATA: path.join(dir, 'data'), PHOTON_CACHE: path.join(dir, 'cache'), PHOTON_PROJECTS: path.join(dir, 'My documents'), PORT: '5197', ...(latex ? { PHOTON_TOOLS: path.join(dir, 'tools'), PHOTON_OWN_TEX: '1', PHOTON_TEX_INSTALL: '1' } : {}) }
 fs.mkdirSync(env.PHOTON_PROJECTS)
 const app = await _electron.launch(fs.statSync(exe).isDirectory() ? { args: [exe], env } : { executablePath: exe, args: [], env })
 let failed = false, page

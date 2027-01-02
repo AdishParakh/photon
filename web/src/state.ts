@@ -6,7 +6,7 @@ import type { TreeFile } from '../../server/project'
 import type { Update } from '../../server/update'
 
 export type { BuildInfo, DocIndex, TreeFile }
-export interface Me { mode: 'desktop' | 'hosted'; who?: { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean }; firstRun: boolean; /** This copy can read maths from photos. */ reader?: boolean; canInstall?: boolean; ownTex?: boolean; settings?: Partial<Settings>; home?: string; os?: string; tex: boolean; version?: string; update?: Update; account?: { url: string; name: string; auto: boolean }; phone?: string }
+export interface Me { mode: 'desktop' | 'hosted'; who?: { id: string; name: string; kind: 'local' | 'user' | 'guest'; admin?: boolean }; firstRun: boolean; /** This copy can read maths from photos. */ reader?: boolean; canInstall?: boolean; ownTex?: boolean; settings?: Partial<Settings>; home?: string; os?: string; tex: boolean; version?: string; update?: Update; news?: { ok: boolean; version: string }; canDelete?: boolean; account?: { url: string; name: string; auto: boolean }; phone?: string }
 export interface ProjectInfo {
   id: string; name: string; role: 'owner' | 'edit' | 'view'; tree: TreeFile[]; dirs?: string[]; truncated: boolean; dictionary: string[]; dir?: string; python?: string[]
   people: { id: string; name: string; role: string }[]; remote?: { url: string; account?: boolean; state?: string; note?: string }

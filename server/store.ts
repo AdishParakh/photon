@@ -15,6 +15,8 @@ export interface ProjectMeta {
   remote?: Remote; overleaf?: { url: string; auto: boolean; lastSync?: number }; python?: string; root?: string; dictionary?: string[]
   /** The person at this computer has agreed to build what others write where LaTeX can't be locked in, which is the case on Windows. */
   trusted?: boolean
+  /** A copy of something others could write in. What they put there is still in it, so it's handled with the same care. */
+  foreign?: boolean
 }
 interface Data {
   users: User[]; sessions: Record<string, Session>; projects: Record<string, ProjectMeta>

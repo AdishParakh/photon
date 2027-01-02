@@ -43,7 +43,7 @@ jobs:
         run: |
           # Every file runs, so that one failure doesn't hide another.
           bad=""
-          for t in windows themes setup tools draw maths hosted sync; do
+          for t in home update windows themes setup tools draw maths hosted sync; do
             node --experimental-transform-types --disable-warning=ExperimentalWarning --test "test/$t.test.ts" || bad="$bad $t"
           done
           if [ -n "$bad" ]; then echo "Failed:$bad"; exit 1; fi
@@ -56,6 +56,14 @@ jobs:
         run: node scripts/check-app.mjs "dist/app/Photon for Windows/Photon.exe"
         env:
           PHOTON_SHOT: ${{ runner.temp }}/failed.png
+      - name: The menu on a document
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node test/home.mjs
+      - name: Let it update itself, with Restart now and by quitting
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 10
+        run: node test/update.mjs "dist/app/Photon for Windows" && node test/update.mjs "dist/app/Photon for Windows" quit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Photon-for-Windows

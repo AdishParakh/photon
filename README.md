@@ -31,6 +31,8 @@ For reports, papers, essays, letters and slides, whether or not you've used LaTe
 
 **Download:** get `Photon-for-Mac.zip` from the [latest release](https://github.com/AdishParakh/photon/releases/latest). It needs a Mac with an Apple chip, and the note inside explains how to open it the first time.
 
+**Updates:** from version 0.4.0 on, Photon keeps itself up to date. A new version downloads quietly and goes in when you quit, or straight away if you press **Restart now**. Each one has to carry the signature of the person who makes Photon, and if it can't go in, the one you have stays. If you have an older Photon, install 0.4.0 yourself once. You can turn this off in Settings. On a Mac, keep Photon in Applications, since an app run from Downloads or a disk image can't be replaced.
+
 ### Windows
 
 Get `Photon-for-Windows.zip` from the same page, choose **Extract All**, and open `Photon.exe` in the new folder. It needs Windows 10 or 11. **The Windows version is new.** It passes its checks on a clean Windows computer, but few people have used it yet, so [say what goes wrong](https://github.com/AdishParakh/photon/issues). If you have [TeX Live](https://tug.org/texlive/windows.html) or [MiKTeX](https://miktex.org/download), Photon finds it by itself, and if not, it offers to install LaTeX for you.

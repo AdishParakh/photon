@@ -4,7 +4,7 @@ import fs from 'node:fs'
 /** `built` is the path of a packaged Photon.app. Without it, the app in dist/ is used. */
 export async function launch(dir, port, size = { width: 1440, height: 900 }, built) {
   fs.mkdirSync(dir, { recursive: true })
-  const app = await _electron.launch({ ...(built ? { executablePath: built + '/Contents/MacOS/Photon', args: [] } : { args: ['.'] }), env: { ...process.env, PHOTON_DATA: dir + '/data', PHOTON_CACHE: dir + '/cache', PORT: String(port) } })
+  const app = await _electron.launch({ ...(built ? { executablePath: built + '/Contents/MacOS/Photon', args: [] } : { args: ['.'] }), env: { ...process.env, PHOTON_UPDATES: 'http://127.0.0.1:9/', PHOTON_DATA: dir + '/data', PHOTON_CACHE: dir + '/cache', PORT: String(port) } })
   const page = await app.firstWindow(), errors = []
   page.on('pageerror', (e) => errors.push('page: ' + e.message.slice(0, 300)))
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 300)) })

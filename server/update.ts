@@ -1,6 +1,7 @@
+import { Installer, SIGNED, type Place } from './install.ts'
 import type { Store } from './store.ts'
 
-export interface Update { version: string; page: string; download?: string; notes: string }
+export interface Update { version: string; page: string; download?: string; notes: string; /** Photon sees to it by itself: it's on its way, or waiting to go in. Left out, the person has to. */ step?: 'getting' | 'ready' }
 const parts = (v: string) => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number)
 /** Whether version a is later than b. Anything that isn't a plain version, such as a test release, never counts. */
 export function newer(a: string, b: string) {
@@ -23,7 +24,15 @@ export function fileFor<T extends { name: string }>(files: T[] | undefined, plat
 export class Updates {
   private timer?: NodeJS.Timeout
   found?: Update
-  constructor(private version: string | undefined, private store: Store, private tell: (u: Update) => void, private feed = process.env.PHOTON_UPDATES ?? 'https://api.github.com/repos/AdishParakh/photon/releases/latest') {}
+  /** The version the last restart brought, or a failure, told once. */
+  news?: { ok: boolean; version: string }
+  private installer?: Installer
+  private retry?: NodeJS.Timeout
+  private failed = 0
+  constructor(private version: string | undefined, private store: Store, private tell: (u: Update) => void, private feed = process.env.PHOTON_UPDATES ?? 'https://api.github.com/repos/AdishParakh/photon/releases/latest', place?: Place) {
+    // The other key and address are for trying updates out, on a computer whose owner has set them.
+    if (version && place) { this.installer = new Installer(place, version, newer, process.env.PHOTON_UPDATES ? process.env.PHOTON_UPDATE_KEY : undefined); this.news = this.installer.result() }
+  }
   start() {
     if (!this.version) return
     const go = () => { if (this.store.data.settings.updates !== false) void this.check().catch(() => {}) } // no connection: try again later
@@ -39,13 +48,27 @@ export class Updates {
     const was = this.found?.version
     this.found = undefined
     // Only ever point at this project's own pages, whatever the answer says.
-    const ours = (u?: string) => (u?.startsWith('https://github.com/AdishParakh/photon/') ? u : undefined), page = ours(j.html_url)
+    const ours = (u?: string) => (u && (u.startsWith('https://github.com/AdishParakh/photon/') || (process.env.PHOTON_UPDATES && u.startsWith(new URL(process.env.PHOTON_UPDATES).origin + '/'))) ? u : undefined), page = ours(j.html_url)
     if (page && j.tag_name && newer(j.tag_name, this.version)) this.found = {
       version: j.tag_name.replace(/^v/, ''), page, notes: String(j.body ?? '').slice(0, 1500),
       download: ours(fileFor(j.assets)?.browser_download_url),
     }
-    if (this.found && this.found.version !== was) this.tell(this.found)
-    return this.found
+    const f = this.found, zip = fileFor(j.assets), signed = ours(j.assets?.find((a) => a.name === SIGNED)?.browser_download_url)
+    if (f?.download && zip && signed && this.installer && !this.installer.givenUp(f.version) && this.store.data.settings.updates !== false) {
+      f.step = this.installer.ready === f.version ? 'ready' : 'getting'
+      if (f.step === 'getting') void this.installer.prepare(f.version, signed, { name: zip.name, url: f.download }).then((ok) => {
+        if (ok && this.found?.version === f.version) { this.failed = 0; this.found.step = 'ready'; this.tell(this.found) }
+      }, (e) => {
+        console.error('update', e)
+        // Try again in a while. If it keeps failing, leave it to the person.
+        if (++this.failed >= 4) { if (this.found) { delete this.found.step; this.tell(this.found) } return }
+        clearTimeout(this.retry); this.retry = setTimeout(() => void this.check().catch(() => {}), 10 * 60e3); this.retry.unref()
+      })
+    }
+    if (f && f.step !== 'getting' && f.version !== was) this.tell(f)
+    return f
   }
-  stop() { clearInterval(this.timer) }
+  /** Called once Photon has closed. */
+  finish(restart: boolean) { return this.store.data.settings.updates === false && !restart ? false : !!this.installer?.swap(restart) }
+  stop() { clearInterval(this.timer); clearTimeout(this.retry); this.installer?.stop() }
 }

@@ -394,7 +394,8 @@ addEventListener('photon:show', (e) => { const d = (e as CustomEvent).detail; vo
 addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault())
 me.value = await api('GET', '/api/me').catch(() => ({ mode: 'hosted', firstRun: false, tex: true }) as S.Me)
 // On the start screen no document is open to pass on news of an update, so ask now and then.
-if (me.value?.who?.kind === 'local') { const look = () => void api('GET', '/api/me').then((m) => { if (me.value) me.value = { ...me.value, update: m.update } }, () => {}); setTimeout(look, 8000); setInterval(look, 1800e3) }
+if (me.value?.who?.kind === 'local') { const look = () => void api('GET', '/api/me').then((m) => { if (me.value && JSON.stringify(m.update) !== JSON.stringify(me.value.update)) me.value = { ...me.value, update: m.update } }, () => {}); setTimeout(look, 8000); setInterval(look, 60e3) }
+{ const n = me.value?.news; if (n) { void api('POST', '/api/update/seen').catch(() => {}); toast(n.ok ? `Photon is now version ${n.version}.` : `Photon ${n.version} couldn’t go in, so you still have ${me.value!.version}. Nothing was lost.`, n.ok ? undefined : 'error') } }
 if (me.value?.settings && Object.keys(me.value.settings).length) settings.value = { ...settings.value, ...me.value.settings }
 addEventListener('photon:need', (e) => { const n = (e as CustomEvent).detail; if (n === 'older') return void askOlder(); if (!isLocal.value) return; if (n === 'trust') askTrust(); else if (me.value?.canInstall || n !== 'xelatex') need(n === 'xelatex' ? 'package' : n, n === 'xelatex' ? n : undefined) })
 // Pick up an install that's still going, or offer one the first time.

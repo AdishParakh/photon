@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { Place } from './install.ts'
 
 export interface Config {
   mode: 'desktop' | 'hosted'
@@ -15,6 +16,10 @@ export interface Config {
   version?: string
   /** Moves a file to the system bin. Supplied by the desktop app. */
   trash?: (absolute: string) => Promise<void>
+  /** Where this app is, if it can be replaced by a newer one. Supplied by the desktop app. */
+  place?: Place
+  /** Closes Photon and opens it again, with the new version if one is waiting. */
+  restart?: () => void
 }
 
 const win = process.platform === 'win32'

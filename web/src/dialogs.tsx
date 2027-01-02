@@ -317,12 +317,15 @@ export async function checkUpdate() {
   if (!r) return
   me.value = { ...me.value!, update: r.update }; setSettings({ skip: '' })
   if (!r.update) toast(`You have the latest Photon (${r.version}).`)
+  else if (r.update.step === 'getting') toast(`Photon ${r.update.version} is downloading. You can go on working, and it says when it’s ready.`)
+  else if (r.update.step === 'ready') toast(`Photon ${r.update.version} is ready. It goes in when you quit Photon.`)
 }
 export function UpdateNote() {
   const u = me.value?.update, [more, setMore] = useState(false)
-  if (!u || settings.value.skip === u.version) return null
+  if (!u || settings.value.skip === u.version || u.step === 'getting') return null
+  const ready = u.step === 'ready'
   const get = (to: string) => { if (window.photon) window.photon.openExternal(to); else window.open(to, '_blank', 'noopener') }
-  return <div class="update" role="status"><span><b>Photon {u.version} is out.</b> You have {me.value!.version}.</span><i class="gap" />{u.notes && <button class="txt" aria-expanded={more} onClick={() => setMore(!more)}>What’s new</button>}<button class="btn" onClick={() => { get(u.download ?? u.page); if (u.download) toast('Downloading in your browser. Quit Photon, then drag the new one into Applications.') }}>Get it</button><button class="icon" title="Skip this version" aria-label="Skip this version" onClick={() => setSettings({ skip: u.version })}><Icon n="x" s={14} /></button>{more && <pre>{u.notes}</pre>}</div>
+  return <div class="update" role="status"><span>{ready ? <><b>Photon {u.version} is ready.</b> It goes in when you quit Photon, or you can restart now.</> : <><b>Photon {u.version} is out.</b> You have {me.value!.version}.</>}</span><i class="gap" />{u.notes && <button class="txt" aria-expanded={more} onClick={() => setMore(!more)}>What’s new</button>}{ready ? <button class="btn" onClick={() => void attempt(api('POST', '/api/update/restart'))}>Restart now</button> : <button class="btn" onClick={() => { get(u.download ?? u.page); if (u.download) toast(mac ? 'Downloading in your browser. Quit Photon, then drag the new one into Applications.' : 'Downloading in your browser. Quit Photon, then extract the new one and open Photon.exe in it.') }}>Get it</button>}<button class="icon" title={ready ? 'Hide this' : 'Skip this version'} aria-label={ready ? 'Hide this' : 'Skip this version'} onClick={() => setSettings({ skip: u.version })}><Icon n="x" s={14} /></button>{more && <pre>{u.notes}</pre>}</div>
 }
 function AccountForm() {
   const a = me.value!.account, [f, setF] = useState({ url: '', name: '', password: '', code: '' }), [fresh, setFresh] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [left, setLeft] = useState<{ id: string; name: string }[]>([]), [note, setNote] = useState('')
@@ -385,7 +388,7 @@ function SettingsForm() {
     <label class="tick"><input type="checkbox" checked={s.live} onChange={(e) => setSettings({ live: e.currentTarget.checked })} /> Redraw what I’m typing on the page straight away</label>
     <label class="tick"><input type="checkbox" checked={s.follow} onChange={(e) => setSettings({ follow: e.currentTarget.checked })} /> Scroll the page to follow my typing</label>
     {me.value!.mode === 'desktop' && isLocal.value && <label class="tick"><input type="checkbox" checked={s.savePdf} onChange={(e) => setSettings({ savePdf: e.currentTarget.checked })} /> Keep an up-to-date PDF next to the .tex file</label>}
-    {isLocal.value && me.value!.version && <><label class="tick"><input type="checkbox" checked={s.updates} onChange={(e) => setSettings({ updates: e.currentTarget.checked })} /> Tell me when there’s a new version of Photon</label><p class="hint">You have Photon {me.value!.version}. <button class="txt" onClick={() => void checkUpdate()}>Check now</button></p></>}
+    {isLocal.value && me.value!.version && <><label class="tick"><input type="checkbox" checked={s.updates} onChange={(e) => setSettings({ updates: e.currentTarget.checked })} /> Keep Photon up to date by itself</label><p class="hint">You have Photon {me.value!.version}. <button class="txt" onClick={() => void checkUpdate()}>Check now</button>{s.updates && ' New versions download quietly and go in when you quit.'}</p></>}
     {me.value!.ownTex && <p><button class="btn" onClick={() => { dialog.value = { name: 'setup', need: 'tex' } }}>Reinstall LaTeX</button></p>}
     <p class="hint">Photon is built with other people’s free software. <button class="txt" onClick={() => { dialog.value = { name: 'thanks' } }}>See what, and its licences</button></p>
   </Modal>

@@ -33,7 +33,7 @@ import { Recorder, recordRoutes } from './record.ts'
 import { Updates } from './update.ts'
 import { Store, type Principal, type ProjectMeta, type Remote, type Role } from './store.ts'
 import { forward, inverse } from './synctex.ts'
-import { cleanRel, debounce, exists, fullName, HttpError, lanAddress, newId, pathKey, queue, realDir, replace, run, safeName, sha, windowsName } from './util.ts'
+import { cleanRel, debounce, exists, fullName, HttpError, lanAddress, newId, pathKey, queue, readJson, realDir, replace, run, safeName, sha, windowsName, within, writeJson } from './util.ts'
 import { zip } from './zip.ts'
 
 interface Client { ws: WebSocket; who: Principal; role: Role; root?: string }
@@ -229,7 +229,7 @@ export class App {
     fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o711 })
     fs.mkdirSync(config.cacheDir, { recursive: true })
     this.store = new Store(config.dataDir)
-    this.updates = new Updates(config.mode === 'desktop' ? config.version : undefined, this.store, (u) => void this.tellAll({ type: 'update', update: u }))
+    this.updates = new Updates(config.mode === 'desktop' ? config.version : undefined, this.store, (u) => void this.tellAll({ type: 'update', update: u }), undefined, config.place)
     if (config.mode === 'desktop') {
       for (const [k, s] of Object.entries(this.store.data.sessions)) if (s.local) delete this.store.data.sessions[k]
       this.localToken = this.store.createSession({ local: true })
@@ -241,10 +241,10 @@ export class App {
 
   safety(p: Project) {
     const hosted = this.config.mode === 'hosted'
-    const shared = hosted || !!p.meta.remote || this.store.data.invites.some((i) => i.projectId === p.meta.id)
+    const shared = hosted || !!p.meta.remote || !!p.meta.foreign || this.store.data.invites.some((i) => i.projectId === p.meta.id)
     let uid: number | undefined
     if (hosted && process.platform === 'linux' && process.getuid?.() === 0) uid = 20000 + (parseInt(sha(p.meta.id).slice(0, 7), 16) % 1_000_000)
-    return { sandbox: shared, trustRc: !hosted && !p.meta.remote, uid, trusted: !hosted && p.meta.trusted }
+    return { sandbox: shared, trustRc: !hosted && !p.meta.remote && !p.meta.foreign, uid, trusted: !hosted && p.meta.trusted }
   }
 
   async open(id: string): Promise<Live> {
@@ -277,6 +277,8 @@ export class App {
 
   // ---------- requests ----------
   private on(method: string, route: string, fn: Handler) {
+    // The first would silently take the place of the second, and do something else altogether.
+    if (this.routes.some((r) => r.method === method && r.re.source === new RegExp(`^${route.replace(/:\w+/g, '([\\w-]+)')}$`).source)) throw new Error(`Two things answer to ${method} ${route}`)
     this.routes.push({ method, re: new RegExp(`^${route.replace(/:\w+/g, '([\\w-]+)')}$`), fn })
   }
   /** The phone app and other people's Photons live at other addresses. They sign in with a token and never with a cookie. */
@@ -422,6 +424,7 @@ export class App {
       phone: this.config.mode === 'hosted' ? PHONE : undefined,
       version: this.config.version, update: c.who?.kind === 'local' && s.data.settings.updates !== false ? this.updates.found : undefined,
       account: c.who?.kind === 'local' && s.data.account ? { url: s.data.account.url, name: s.data.account.name, auto: s.data.account.auto } : undefined,
+      news: c.who?.kind === 'local' ? this.updates.news : undefined, canDelete: c.who?.kind === 'local' && !!this.config.trash,
       firstRun: this.config.mode === 'hosted' && !s.data.users.length,
       settings: c.who?.kind === 'local' ? s.data.settings : undefined,
       home: c.who?.kind === 'local' ? os.homedir() : undefined, os: c.who?.kind === 'local' ? process.platform : undefined,
@@ -525,12 +528,55 @@ export class App {
       if (c.who.kind === 'local' && s.data.account?.auto) await this.toCloud(made).catch(() => {})
       return made
     })
+    // What a folder holds, so that nobody deletes more than they meant to.
+    const mine = (c: Ctx) => { this.local(c); const p = s.data.projects[c.params[0]]; if (!p) throw new HttpError(404, 'That project isn’t here.'); if (!fs.existsSync(p.dir)) throw new HttpError(404, `The folder ${p.dir} is missing. It may have been moved or renamed.`); return p }
+    const inside = (p: ProjectMeta) => Object.values(s.data.projects).filter((x) => x !== p && within(p.dir, x.dir) !== undefined)
+    const holds = async (dir: string) => {
+      let files = 0, bytes = 0; const todo = [dir]
+      for (let d; files < 20_000 && (d = todo.pop()); ) for (const e of await fsp.readdir(d, { withFileTypes: true }).catch(() => [])) { const f = path.join(d, e.name); if (e.isDirectory()) todo.push(f); else if (!/^(\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(e.name)) { files++; bytes += await fsp.lstat(f).then((x) => x.size, () => 0) } }
+      return { files, bytes }
+    }
+    A('GET', '/api/p/:id/about', async (c) => {
+      const p = mine(c), top = (await fsp.readdir(p.dir)).filter((f) => !f.startsWith('.')).sort()
+      return { dir: p.dir, ...(await holds(p.dir)), top: top.slice(0, 8), more: Math.max(0, top.length - 8), others: inside(p).map((x) => x.name) }
+    })
+    A('POST', '/api/p/:id/duplicate', async (c) => {
+      const p = mine(c), { files, bytes } = await holds(p.dir)
+      if (files > 5000 || bytes > 2e9) throw new HttpError(413, 'That folder is very big, so Photon won’t copy it. Copy it yourself, then press Open a folder.')
+      const l = await this.live.get(p.id)?.catch(() => undefined); await l?.project.flush()
+      const up = path.dirname(p.dir), home = await fsp.access(up, fs.constants.W_OK).then(() => up, () => projectsDir()), base = path.basename(p.dir).replace(/ copy( \d+)?$/, '')
+      await fsp.mkdir(home, { recursive: true })
+      let dir = '', end = ''
+      for (let n = 1; ; n++) { end = n > 1 ? ` copy ${n}` : ' copy'; dir = path.join(home, base + end); try { await fsp.mkdir(dir); break } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || n > 500) throw e } }
+      try { await fsp.cp(p.dir, dir, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: fs.constants.COPYFILE_FICLONE }) } catch (e) { await fsp.rm(dir, { recursive: true, force: true }); throw e }
+      // The copy stands by itself, linked to nobody. But whatever others wrote in it is still theirs.
+      const others = !!p.remote || !!p.foreign || s.data.invites.some((i) => i.projectId === p.id)
+      const made = this.addProject(dir, p.name.replace(/ copy( \d+)?$/, '') + end, { root: p.root, python: p.python, dictionary: p.dictionary && [...p.dictionary], ...(others ? { foreign: true, trusted: p.trusted } : {}) })
+      const edits = l ? [...l.project.guestEdits] : readJson<string[]>(path.join(this.config.dataDir, 'projects', p.id, 'guest-edits.json'), [])
+      if (edits.length) { await fsp.mkdir(path.join(this.config.dataDir, 'projects', made.id), { recursive: true }); writeJson(path.join(this.config.dataDir, 'projects', made.id, 'guest-edits.json'), edits) }
+      if (s.data.account?.auto) await this.toCloud(made).catch(() => {})
+      return { id: made.id, name: made.name, dir: made.dir }
+    })
+    /** Takes it off the list. The files stay where they are. */
+    const forget = async (id: string) => {
+      const l = await this.live.get(id)?.catch(() => undefined)
+      await l?.stop(); this.live.delete(id)
+      s.revoke(id); delete s.data.projects[id]; s.save()
+      if (/^[\w-]+$/.test(id)) await fsp.rm(this.coverPath(id), { force: true })
+    }
+    A('POST', '/api/p/:id/trash-document', async (c) => { // the whole folder goes to the Trash, from where it can be put back
+      const p = mine(c), home = os.homedir(), others = inside(p)
+      if (!this.config.trash) throw new HttpError(501, 'Photon can’t move things to the Trash here. Delete the folder yourself.')
+      if (others.length) throw new HttpError(409, `That folder also holds ${others.length > 1 ? `${others.length} other documents` : `“${others[0].name}”`} from your list, so Photon won’t delete it.`)
+      if ([home, path.parse(p.dir).root, projectsDir(), ...['Documents', 'Desktop', 'Downloads', 'OneDrive'].map((d) => path.join(home, d)), this.config.dataDir].some((d) => { try { d = realDir(d) } catch { return false } return within(p.dir, d) !== undefined || pathKey(d) === pathKey(p.dir) })) throw new HttpError(409, 'That folder holds more than this document, so Photon won’t delete it.')
+      const l = await this.live.get(p.id)?.catch(() => undefined)
+      await l?.stop(); this.live.delete(p.id) // first, so that other people’s copies aren’t emptied along with it
+      try { await this.config.trash(p.dir) } catch (e) { console.error('trash', e); throw new HttpError(500, 'The folder couldn’t be moved to the Trash, so nothing was deleted.') }
+      await forget(p.id)
+    })
     A('POST', '/api/p/:id/forget', async (c) => { // takes it off the list. The files stay where they are.
       await this.access(c, c.who?.kind === 'local' ? 'view' : 'owner').catch((e) => { if (e.status !== 404 || c.who?.kind !== 'local') throw e })
-      const l = await this.live.get(c.params[0])?.catch(() => undefined)
-      await l?.stop(); this.live.delete(c.params[0])
-      s.revoke(c.params[0]); delete s.data.projects[c.params[0]]; s.save()
-      if (/^[\w-]+$/.test(c.params[0])) await fsp.rm(this.coverPath(c.params[0]), { force: true })
+      await forget(c.params[0])
     })
     A('GET', '/api/p/:id', async (c) => {
       const { live, role } = await this.access(c)
@@ -762,6 +808,8 @@ export class App {
     })
 
     // ----- updates, and the account that puts documents on the person's other devices -----
+    A('POST', '/api/update/seen', (c) => { this.local(c); this.updates.news = undefined; return { ok: true } })
+    A('POST', '/api/update/restart', (c) => { this.local(c); if (!this.config.restart) throw new HttpError(501, 'Quit Photon and open it again.'); setTimeout(this.config.restart, 200); return { ok: true } })
     A('POST', '/api/update', async (c) => { this.local(c); return { version: this.config.version, update: await this.updates.check().catch(() => { throw new HttpError(502, 'Couldn’t reach GitHub to check. Try again when you’re online.') }) } })
     A('POST', '/api/account', async (c) => {
       this.local(c)

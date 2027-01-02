@@ -89,3 +89,5 @@ progress.wide { width: 100%; height: 10px; accent-color: var(--accent) } .note {
 @media (max-width: 930px) { .ribbon .grp.ctx .btn { font-size: 0; gap: 0; padding: 7px 9px } .ribbon .pickers select { width: 84px } .ribbon .pickers .size { width: 56px } .ribbon .big { min-width: 27px } }
 [data-theme=dark] :is(input:not([type=checkbox]):not([type=range]), select, textarea, .mf) { border-color: var(--edge) }
 .thanks { max-height: 56vh; overflow: auto; margin: 0; font: 12px/1.5 system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere }
+.shelf article.on .icon { opacity: 1 } .shelf article.on .cover { outline-color: var(--accent) } .shelf article.busy { opacity: .55 } @media (hover: none) { .shelf .icon { opacity: 1 } }
+.docmenu { width: 200px } .docmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; width: auto } .docmenu small { color: var(--soft); font-size: 11px; padding: 6px 10px 3px; overflow-wrap: anywhere; border-top: 1px solid var(--line); margin-top: 4px } .docmenu button:focus-visible { outline-offset: -2px }

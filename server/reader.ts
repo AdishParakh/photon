@@ -75,7 +75,7 @@ export class Reader {
       const quiet = new AbortController(); let t = setTimeout(() => quiet.abort(), 30_000)
       const r = await this.get(p.url, { signal: AbortSignal.any([signal, quiet.signal]), headers: from ? { range: `bytes=${from}-` } : {} }).catch((e) => { clearTimeout(t); throw e })
       try {
-        if (!r.ok || !r.body || !(r.url || p.url).startsWith('https:')) throw new Error(`${r.status} ${p.url}`)
+        if (!r.ok || !r.body || !/^(https:|http:\/\/127\.0\.0\.1:)/.test(r.url || p.url)) throw new Error(`${r.status} ${p.url}`)
         // A school’s “this site is blocked” page also arrives with a 200, and mustn’t become the start of the model.
         const says = r.headers.get('content-length'), again = from > 0 && r.status !== 206
         if (says && !r.headers.get('content-encoding') && +says !== p.bytes - (again ? 0 : from)) throw new Error(`${says} bytes from ${p.url}`)
